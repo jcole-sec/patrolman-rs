@@ -93,10 +93,28 @@ impl<'a> ProcessContext<'a> {
         self.pdata.puser == "NT AUTHORITY\\SYSTEM"
     }
 
+    // Without administrator rights, many details of other accounts' processes cannot be read.
+    // The checks below only report details that are known to be wrong.
+
     #[inline]
-    fn parent_is(&self, name: &str) -> bool {
-        self.ppid_name_lower == name
+    fn is_outside_system32(&self) -> bool {
+        is_known(&self.pdata.ppath) && !self.path_contains("\\system32\\")
     }
+
+    #[inline]
+    fn is_other_user(&self) -> bool {
+        is_known(&self.pdata.puser) && !self.is_system_user()
+    }
+
+    #[inline]
+    fn has_other_parent(&self, name: &str) -> bool {
+        is_known(&self.pdata.ppid_name) && self.ppid_name_lower != name
+    }
+}
+
+/// Whether a detail of a process could be read
+pub fn is_known(value: &str) -> bool {
+    !value.is_empty() && value != BLANK
 }
 
 /// Run Hunt Evil checks on all processes using parallel iteration
@@ -143,7 +161,7 @@ fn push_flag(flags: &mut Vec<String>, flag: &'static str) {
 fn check_system_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(2);
 
-    if ctx.pdata.ppath != BLANK && ctx.pdata.ppath != "-" && !ctx.pdata.ppath.is_empty() {
+    if is_known(&ctx.pdata.ppath) {
         push_flag(&mut flags, flags::SYSTEM_HAS_PATH);
     }
 
@@ -161,15 +179,15 @@ fn check_system_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_smss_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::SMSS_WRONG_PATH);
     }
 
-    if !ctx.parent_is("system") {
+    if ctx.has_other_parent("system") {
         push_flag(&mut flags, flags::SMSS_WRONG_PARENT);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::SMSS_WRONG_USER);
     }
 
@@ -183,11 +201,11 @@ fn check_smss_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_csrss_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::CSRSS_WRONG_PATH);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::CSRSS_WRONG_USER);
     }
 
@@ -209,11 +227,11 @@ fn check_csrss_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_wininit_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::WININIT_WRONG_PATH);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::WININIT_WRONG_USER);
     }
 
@@ -234,15 +252,15 @@ fn check_wininit_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_services_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::SERVICES_WRONG_PATH);
     }
 
-    if !ctx.parent_is("wininit.exe") {
+    if ctx.has_other_parent("wininit.exe") {
         push_flag(&mut flags, flags::SERVICES_WRONG_PARENT);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::SERVICES_WRONG_USER);
     }
 
@@ -257,15 +275,15 @@ fn check_services_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_lsass_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::LSASS_WRONG_PATH);
     }
 
-    if !ctx.parent_is("wininit.exe") {
+    if ctx.has_other_parent("wininit.exe") {
         push_flag(&mut flags, flags::LSASS_WRONG_PARENT);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::LSASS_WRONG_USER);
     }
 
@@ -280,15 +298,15 @@ fn check_lsass_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_lsaiso_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::LSAISO_WRONG_PATH);
     }
 
-    if !ctx.parent_is("wininit.exe") {
+    if ctx.has_other_parent("wininit.exe") {
         push_flag(&mut flags, flags::LSAISO_WRONG_PARENT);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::LSAISO_WRONG_USER);
     }
 
@@ -303,17 +321,20 @@ fn check_lsaiso_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_svchost_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::SVCHOST_WRONG_PATH);
     }
 
-    if !ctx.parent_is("services.exe") {
+    if ctx.has_other_parent("services.exe") {
         push_flag(&mut flags, flags::SVCHOST_WRONG_PARENT);
     }
 
     // Check for -k parameter in command line
     let cmdline_lower = ctx.pdata.cmdline.to_lowercase();
-    if !cmdline_lower.contains("-k") && !cmdline_lower.contains("/k") {
+    if is_known(cmdline_lower.trim())
+        && !cmdline_lower.contains("-k")
+        && !cmdline_lower.contains("/k")
+    {
         push_flag(&mut flags, flags::SVCHOST_NO_K_PARAM);
     }
 
@@ -328,7 +349,9 @@ fn check_explorer_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(2);
 
     // Explorer should be in Windows directory, NOT System32
-    if !ctx.path_contains("\\windows\\") || ctx.path_contains("\\system32\\") {
+    if is_known(&ctx.pdata.ppath)
+        && (!ctx.path_contains("\\windows\\") || ctx.path_contains("\\system32\\"))
+    {
         push_flag(&mut flags, flags::EXPLORER_WRONG_PATH);
     }
 
@@ -347,11 +370,11 @@ fn check_explorer_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_winlogon_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::WINLOGON_WRONG_PATH);
     }
 
-    if !ctx.is_system_user() {
+    if ctx.is_other_user() {
         push_flag(&mut flags, flags::WINLOGON_WRONG_USER);
     }
 
@@ -371,11 +394,11 @@ fn check_winlogon_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_runtimebroker_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(3);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::RUNTIMEBROKER_WRONG_PATH);
     }
 
-    if !ctx.parent_is("svchost.exe") {
+    if ctx.has_other_parent("svchost.exe") {
         push_flag(&mut flags, flags::RUNTIMEBROKER_WRONG_PARENT);
     }
 
@@ -394,13 +417,91 @@ fn check_runtimebroker_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_taskhostw_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(2);
 
-    if !ctx.path_contains("\\system32\\") {
+    if ctx.is_outside_system32() {
         push_flag(&mut flags, flags::TASKHOSTW_WRONG_PATH);
     }
 
-    if !ctx.parent_is("svchost.exe") {
+    if ctx.has_other_parent("svchost.exe") {
         push_flag(&mut flags, flags::TASKHOSTW_WRONG_PARENT);
     }
 
     flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHECKED: [&str; 12] = [
+        "System",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "services.exe",
+        "lsass.exe",
+        "lsaiso.exe",
+        "svchost.exe",
+        "explorer.exe",
+        "winlogon.exe",
+        "RuntimeBroker.exe",
+        "taskhostw.exe",
+    ];
+
+    fn process(pname: &str) -> ProcessData {
+        ProcessData {
+            pname: pname.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn details_that_could_not_be_read_are_not_flagged() {
+        for name in CHECKED {
+            assert_eq!(
+                check_process(&process(name)),
+                Vec::<String>::new(),
+                "{name}"
+            );
+            let empty = ProcessData {
+                ppid_name: String::new(),
+                ppath: String::new(),
+                puser: String::new(),
+                cmdline: String::new(),
+                ..process(name)
+            };
+            assert_eq!(check_process(&empty), Vec::<String>::new(), "{name}");
+        }
+    }
+
+    #[test]
+    fn wrong_details_are_flagged() {
+        for name in CHECKED {
+            let wrong = ProcessData {
+                ppid: 77,
+                ppid_name: "cmd.exe".to_string(),
+                ppath: format!("c:\\temp\\{name}"),
+                puser: "WORKSTATION\\user".to_string(),
+                cmdline: name.to_string(),
+                ..process(name)
+            };
+            let expected = match name {
+                "explorer.exe" => 1, // a normal user and any parent are fine
+                "System" | "RuntimeBroker.exe" | "taskhostw.exe" => 2,
+                _ => 3,
+            };
+            assert_eq!(check_process(&wrong).len(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn normal_details_are_not_flagged() {
+        let normal = ProcessData {
+            ppid_name: "services.exe".to_string(),
+            ppath: "C:\\Windows\\System32\\svchost.exe".to_string(),
+            puser: "NT AUTHORITY\\SYSTEM".to_string(),
+            cmdline: "C:\\Windows\\system32\\svchost.exe -k netsvcs".to_string(),
+            ..process("svchost.exe")
+        };
+        assert_eq!(check_process(&normal), Vec::<String>::new());
+    }
 }
