@@ -1,4 +1,5 @@
 use clap::Parser;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -19,6 +20,15 @@ pub struct Args {
     /// Enable TSV (tab-separated) output
     #[arg(long, default_value_t = false)]
     pub tsv: bool,
+
+    /// Write the JSON and TSV files to this folder, which is created if needed
+    #[arg(
+        long,
+        value_name = "FOLDER",
+        default_value = ".",
+        hide_default_value = true
+    )]
+    pub output_dir: PathBuf,
 
     /// Enable console display output
     #[arg(short = 'd', long, default_value_t = false)]

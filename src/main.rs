@@ -6,11 +6,11 @@ mod huntevil;
 mod process;
 mod types;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Local;
 use colored::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -60,6 +60,19 @@ fn count_unreadable(records: &[ProcessData]) -> usize {
         .map(|p| p.pid)
         .collect::<HashSet<_>>()
         .len()
+}
+
+/// Create the folder for the output files if needed, and check that files can be created in it.
+fn prepare_output_dir(folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("Could not create the folder {}", folder.display()))?;
+    // The name is not used by any other run, and an existing file is never overwritten
+    let now = Local::now().timestamp_micros();
+    let test_file = folder.join(format!("patrolman_{}_{now}.tmp", std::process::id()));
+    std::fs::File::create_new(&test_file)
+        .with_context(|| format!("Could not create files in the folder {}", folder.display()))?;
+    std::fs::remove_file(&test_file)
+        .with_context(|| format!("Could not remove {}", test_file.display()))
 }
 
 /// Identity of a record across runs.
@@ -335,13 +348,13 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
     let mut exports = Vec::new();
 
     if !args.no_json {
-        let json_path = PathBuf::from(format!("{}.json", base_filename));
+        let json_path = args.output_dir.join(format!("{}.json", base_filename));
         write_json_output(&final_list, &json_path)?;
         exports.push(("JSON", json_path.display().to_string(), final_list.len()));
     }
 
     if args.tsv {
-        let tsv_path = PathBuf::from(format!("{}.tsv", base_filename));
+        let tsv_path = args.output_dir.join(format!("{}.tsv", base_filename));
         write_tsv_output(&final_list, &tsv_path)?;
         exports.push(("TSV", tsv_path.display().to_string(), final_list.len()));
     }
@@ -401,6 +414,11 @@ async fn main() -> Result<()> {
         if strict_secret_hygiene {
             bail!("Strict secret hygiene check failed due to repo-local API key in patrolman.conf");
         }
+    }
+
+    // Checked before the scan, so that its results are not lost
+    if !args.no_json || args.tsv {
+        prepare_output_dir(&args.output_dir)?;
     }
 
     // Display banner
@@ -528,6 +546,21 @@ mod tests {
             risk_score,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn output_folder_is_created_and_checked() {
+        let base = std::env::temp_dir().join(format!("patrolman_test_{}", std::process::id()));
+        let folder = base.join("a").join("b");
+        prepare_output_dir(&folder).unwrap();
+        prepare_output_dir(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        let file = base.join("file");
+        std::fs::write(&file, "").unwrap();
+        let error = prepare_output_dir(&file).unwrap_err().to_string();
+        assert!(error.starts_with("Could not create the folder"), "{error}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -697,7 +730,7 @@ mod tests {
     /// Source, documentation and workflows stay plain ASCII: no emoji or typographic symbols
     #[test]
     fn repository_text_files_are_plain_ascii() {
-        fn collect(path: &std::path::Path, files: &mut Vec<PathBuf>) {
+        fn collect(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             if path.is_dir() {
                 for entry in std::fs::read_dir(path).unwrap() {
                     collect(&entry.unwrap().path(), files);
