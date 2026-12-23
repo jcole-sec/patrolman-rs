@@ -98,6 +98,18 @@ Patrolman can run once (default) or continuously on an interval:
 
 When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`. Resolved records, which were there in the previous run and are gone now, are listed below the summary (at most 20), for example `resolved: app.exe (PID 4321) to 192.0.2.1:443`.
 
+### Windows Event Log
+
+With `--event-log`, Patrolman writes a warning (event ID 1, source `Patrolman`) to the Application log for each process in the results that has an anomaly or a malware match. Tools that collect Windows events can then raise an alert. In continuous mode, a process is only reported again if something new is found about it.
+
+The command line is not in the events, because it can contain passwords and many accounts can read this log. It is in the JSON and TSV files.
+
+Without further setup, the event viewer adds a note that the description of the event cannot be found. To avoid this, register the source once as administrator, in Windows PowerShell (not PowerShell 7):
+
+```powershell
+New-EventLog -LogName Application -Source Patrolman
+```
+
 ### Exit Codes
 
 With `--exit-code`, a script or a scheduled task can tell whether something was found:
@@ -124,7 +136,7 @@ Each process record now includes a normalized `risk_score` (`0-100`) based on:
 - [x] Add scheduled continuous scan mode (`--interval`, `--duration`)
 - [x] Add normalized per-process risk scoring (`risk_score`)
 - [ ] Expand detective logic for process patterns (including common LOLBins)
-- [ ] Publish to Windows Event Log as a dedicated application
+- [x] Publish to Windows Event Log as a dedicated application
 - [ ] Add detective logic for Linux and macOS abnormal process patterns
 - [ ] Add VirusTotal API integration for hash lookups
 
@@ -190,6 +202,7 @@ patrolman/
 |   |-- process.rs        # Process enumeration & hashing
 |   |-- huntevil.rs       # SANS Hunt Evil anomaly detection
 |   |-- cti_enrichment.rs # ThreatFox, MalwareBazaar, RIPE APIs
+|   |-- event_log.rs      # Findings in the Windows Event Log
 |   `-- display.rs        # Console output & formatting
 |-- assets/
 |   `-- Users-Police-icon.ico  # Application icon
@@ -307,6 +320,7 @@ Options:
       --interval   Repeat scans every N seconds (0 = run once)
       --duration   Stop continuous mode after N minutes (0 = run until interrupted)
       --only-deltas In continuous mode, print only records that are new or changed since previous run
+      --event-log  Write processes with an anomaly or malware match to the Windows Event Log
       --exit-code  Exit with code 3 if an anomaly or malware was found
   -h, --help       Print help
   -V, --version    Print version

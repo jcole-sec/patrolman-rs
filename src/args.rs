@@ -66,6 +66,10 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub only_deltas: bool,
 
+    /// Write processes with an anomaly or malware match to the Windows Event Log
+    #[arg(long, default_value_t = false)]
+    pub event_log: bool,
+
     /// Exit with code 3 if an anomaly or malware was found
     #[arg(long, default_value_t = false)]
     pub exit_code: bool,
