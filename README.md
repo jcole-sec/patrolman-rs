@@ -359,7 +359,7 @@ Command with display output:
 .\patrolman.exe --display --test
 ```
 
-The output below shows only the three synthetic records that `--test` adds, without an API key:
+`--test` adds three synthetic records to the processes found on the computer. The sample below was made without an API key and is limited to those three records, so a real run lists more:
 
 ```
 [*] Networked process enumeration
