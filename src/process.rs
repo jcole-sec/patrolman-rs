@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sysinfo::System;
@@ -65,10 +65,7 @@ pub fn get_ip_type(ip: &str) -> String {
                     "PRIVATE".to_string()
                 } else if ipv6.is_unicast_link_local() {
                     "LINK_LOCAL".to_string()
-                } else if ipv6.segments()[0] & 0xe000 == 0x2000
-                    || ipv6.segments()[..2] == [0x64, 0xff9b]
-                {
-                    // Internet addresses start with 2 or 3. 64:ff9b:: stands for IPv4 addresses.
+                } else if is_public_ipv6(&ipv6) {
                     "PUBLIC".to_string()
                 } else {
                     "RESERVED".to_string()
@@ -77,6 +74,18 @@ pub fn get_ip_type(ip: &str) -> String {
         }
     } else {
         BLANK.to_string()
+    }
+}
+
+/// Whether an IPv6 address can be reached over the internet. Such addresses start with 2 or 3,
+/// except for some special ones: https://www.iana.org/assignments/iana-ipv6-special-registry
+fn is_public_ipv6(address: &Ipv6Addr) -> bool {
+    match address.segments() {
+        [0x2001, 0xdb8, ..] | [0x3fff, 0..=0xfff, ..] => false, // for documentation
+        [0x2001, 0x2, 0, ..] => false,                          // for measurements
+        [0x2001, 0x10..=0x1f, ..] => false,                     // identifiers, not addresses
+        [0x64, 0xff9b, 0, 0, 0, 0, ..] => true,                 // stands for an IPv4 address
+        [first, ..] => first & 0xe000 == 0x2000,
     }
 }
 
@@ -536,7 +545,14 @@ mod tests {
             ("127.0.0.1", "LOOPBACK"),
             ("::1", "LOOPBACK"),
             ("2001:4860:4860::8888", "PUBLIC"),
-            ("3fff::1", "PUBLIC"),
+            ("3fff:1000::1", "PUBLIC"),
+            ("3fff:fff::1", "RESERVED"),
+            ("2001:db8::1", "RESERVED"),
+            ("2001:2::1", "RESERVED"),
+            ("2001:2:1::1", "PUBLIC"),
+            ("2001:10::1", "RESERVED"),
+            ("2001:20::1", "PUBLIC"),
+            ("64:ff9b:1::1", "RESERVED"),
             ("64:ff9b::808:808", "PUBLIC"),
             ("::ffff:8.8.8.8", "PUBLIC"),
             ("::ffff:10.1.2.3", "PRIVATE"),
