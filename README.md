@@ -78,7 +78,7 @@ Hash lookups are performed for all processes regardless of network activity.
 
 ### Output Formats
 
-Tool output defaults to JSON, but also supports TSV and interactive console display with colored threat highlighting.
+Tool output defaults to JSON, but also supports TSV and an interactive triage-first console display with risk bands, top-risk ranking, evidence-focused detections, and adaptive width-aware tables.
 
 ### Continuous Scan Mode
 
@@ -86,8 +86,9 @@ Patrolman can run once (default) or continuously on an interval:
 
 - `--interval <seconds>`: repeats scans every N seconds
 - `--duration <minutes>`: optional cap for continuous mode (`0` = run until interrupted)
+- `--only-deltas`: in continuous mode, display only new/changed records compared with the previous run
 
-When running continuously, Patrolman prints per-run status and supports graceful shutdown with `Ctrl+C`.
+When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`.
 
 ### Risk Scoring
 
@@ -169,7 +170,7 @@ To enable full Cyber Threat Intelligence (CTI) enrichment, register for a free A
 
 Edit `patrolman.conf` in the application directory:
 ```ini
-threatfox_api_key=your-api-key-here
+threatfox_api_key=your_api_key_here
 api_request_delay=1.0
 api_max_retries=3
 api_retry_backoff=2.0
@@ -186,11 +187,11 @@ Set the environment variable before running Patrolman:
 
 ```powershell
 # PowerShell (temporary)
-$env:THREATFOX_API_KEY = "your-api-key-here"
+$env:THREATFOX_API_KEY = "your_api_key_here"
 .\patrolman.exe --display
 
 # PowerShell (permanent - user level)
-[Environment]::SetEnvironmentVariable("THREATFOX_API_KEY", "your-api-key-here", "User")
+[Environment]::SetEnvironmentVariable("THREATFOX_API_KEY", "your_api_key_here", "User")
 ```
 
 #### Priority Order
@@ -232,6 +233,9 @@ Run as administrator (required for additional data, such as user enumeration for
 # Continuous scanning every 30 seconds for 15 minutes
 .\patrolman.exe --interval 30 --duration 15 --display
 
+# Continuous scanning with quiet delta-focused display
+.\patrolman.exe --interval 30 --display --only-deltas
+
 # Combine options
 .\patrolman.exe --display --tsv --public --debug
 ```
@@ -248,6 +252,7 @@ Options:
       --test       Insert synthetic test data for validation
       --interval   Repeat scans every N seconds (0 = run once)
       --duration   Stop continuous mode after N minutes (0 = run until interrupted)
+      --only-deltas In continuous mode, print only records that are new or changed since previous run
   -h, --help       Print help
   -V, --version    Print version
 ```
