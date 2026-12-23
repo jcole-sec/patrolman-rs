@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use chrono::Local;
 use colored::*;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -59,6 +60,17 @@ fn count_unreadable(records: &[ProcessData]) -> usize {
         .map(|p| p.pid)
         .collect::<HashSet<_>>()
         .len()
+}
+
+/// Create the folder for the output files if needed, and check that files can be created in it.
+fn prepare_output_dir(folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("Could not create the folder {}", folder.display()))?;
+    let test_file = folder.join(format!("patrolman_{}.tmp", std::process::id()));
+    std::fs::File::create_new(&test_file)
+        .with_context(|| format!("Could not create files in the folder {}", folder.display()))?;
+    std::fs::remove_file(&test_file)
+        .with_context(|| format!("Could not remove {}", test_file.display()))
 }
 
 /// Identity of a record across runs.
@@ -390,9 +402,7 @@ async fn main() -> Result<()> {
 
     // Checked before the scan, so that its results are not lost
     if !args.no_json || args.tsv {
-        std::fs::create_dir_all(&args.output_dir).with_context(|| {
-            format!("Could not create the folder {}", args.output_dir.display())
-        })?;
+        prepare_output_dir(&args.output_dir)?;
     }
 
     // Display banner
@@ -520,6 +530,27 @@ mod tests {
             risk_score,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn output_folder_is_created_and_checked() {
+        let base = std::env::temp_dir().join(format!("patrolman_test_{}", std::process::id()));
+        let folder = base.join("a").join("b");
+        prepare_output_dir(&folder).unwrap();
+        prepare_output_dir(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        // Something in the way stands for a folder without write permission
+        let blocker = folder.join(format!("patrolman_{}.tmp", std::process::id()));
+        std::fs::create_dir(&blocker).unwrap();
+        let error = prepare_output_dir(&folder).unwrap_err().to_string();
+        assert!(error.starts_with("Could not create files"), "{error}");
+
+        let file = base.join("file");
+        std::fs::write(&file, "").unwrap();
+        let error = prepare_output_dir(&file).unwrap_err().to_string();
+        assert!(error.starts_with("Could not create the folder"), "{error}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
