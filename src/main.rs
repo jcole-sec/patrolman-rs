@@ -10,13 +10,15 @@ use anyhow::{bail, Result};
 use chrono::Local;
 use colored::*;
 use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use args::Args;
 use config::Config;
 use cti_enrichment::run_cti_lookups;
 use display::{
-    display_banner, display_phase, display_results, display_summary, display_threats,
+    display_banner, display_delta_summary, display_phase, display_results, display_run_header,
+    display_summary, display_threats, display_top_risks, DeltaSummary, RunContext,
     write_json_output, write_tsv_output, PhaseStatus,
 };
 use huntevil::run_huntevil_checks;
@@ -50,7 +52,134 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
-async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> {
+/// Identity of a record across runs.
+///
+/// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
+/// local endpoint, so each port a process opens is tracked separately. Connections are
+/// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
+fn snapshot_key(p: &ProcessData) -> String {
+    if p.rip == "0.0.0.0" || p.rip == "-" {
+        format!(
+            "{}|{}|{}|local|{}|{}",
+            p.pid, p.pname, p.protocol, p.lip, p.lport
+        )
+    } else {
+        format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+    }
+}
+
+/// The fields of a record that are compared between runs.
+#[derive(Clone, Debug, PartialEq)]
+struct RecordState {
+    risk_score: u8,
+    hunt_flags: Vec<String>,
+    hash_cti_malware: String,
+    hash_mb_signature: String,
+    rip_cti_malware: String,
+    path: String,
+    user: String,
+}
+
+impl RecordState {
+    fn new(p: &ProcessData) -> Self {
+        Self {
+            risk_score: p.risk_score,
+            hunt_flags: p.hunt_flags.clone(),
+            hash_cti_malware: p.hash_cti_malware.clone(),
+            hash_mb_signature: p.hash_mb_signature.clone(),
+            rip_cti_malware: p.rip_cti_malware.clone(),
+            path: p.ppath.clone(),
+            user: p.puser.clone(),
+        }
+    }
+
+    /// Describe what differs from the previous run, or `None` if nothing does.
+    fn describe_change(&self, previous: &Self) -> Option<String> {
+        let fields = [
+            ("user", self.user != previous.user),
+            ("path", self.path != previous.path),
+            ("risk", self.risk_score != previous.risk_score),
+            ("flags", self.hunt_flags != previous.hunt_flags),
+            (
+                "hash intel",
+                self.hash_cti_malware != previous.hash_cti_malware
+                    || self.hash_mb_signature != previous.hash_mb_signature,
+            ),
+            ("IP intel", self.rip_cti_malware != previous.rip_cti_malware),
+        ];
+        let changed: Vec<&str> = fields
+            .iter()
+            .filter(|(_, differs)| *differs)
+            .map(|(name, _)| *name)
+            .collect();
+
+        if changed.is_empty() {
+            None
+        } else {
+            Some(format!("{} changed", changed.join(", ")))
+        }
+    }
+}
+
+/// Record states from one run, by snapshot key.
+type Snapshot = HashMap<String, RecordState>;
+
+/// Compare a scan with the previous one. The returned map holds the reason each new or
+/// changed record is reported, by snapshot key.
+fn compute_delta(
+    previous: &Snapshot,
+    current: &[ProcessData],
+) -> (DeltaSummary, Snapshot, HashMap<String, String>) {
+    let mut current_map = HashMap::new();
+    let mut changes = HashMap::new();
+    let mut new_count = 0usize;
+    let mut changed_count = 0usize;
+    let mut persistent_count = 0usize;
+    let mut critical_count = 0usize;
+
+    for p in current {
+        let key = snapshot_key(p);
+        let state = RecordState::new(p);
+        if p.risk_score >= 80 {
+            critical_count += 1;
+        }
+
+        match previous.get(&key) {
+            None => {
+                new_count += 1;
+                changes.insert(key.clone(), "new".to_string());
+            }
+            Some(prev_state) => {
+                persistent_count += 1;
+                if let Some(reason) = state.describe_change(prev_state) {
+                    changed_count += 1;
+                    changes.insert(key.clone(), reason);
+                }
+            }
+        }
+
+        current_map.insert(key, state);
+    }
+
+    let resolved_count = previous
+        .keys()
+        .filter(|k| !current_map.contains_key(*k))
+        .count();
+
+    (
+        DeltaSummary {
+            new_count,
+            changed_count,
+            resolved_count,
+            persistent_count,
+            critical_count,
+        },
+        current_map,
+        changes,
+    )
+}
+
+async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
     display_phase("Networked process enumeration", PhaseStatus::Starting);
     let process_list = get_process_list(args.test).await?;
@@ -144,19 +273,6 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> 
     let timestamp = Local::now().format("%Y%m%d.%H%M%S");
     let base_filename = format!("patrolman_{}_{}", hostname, timestamp);
 
-    // Display summary dashboard before output
-    if args.display {
-        display_summary(
-            &final_list,
-            &hostname,
-            unique_hashes,
-            unique_ips,
-            dedup_savings,
-        );
-        display_threats(&final_list);
-        display_results(&final_list)?;
-    }
-
     // Write output based on flags with enhanced export banner
     let mut exports = Vec::new();
 
@@ -191,7 +307,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> 
         }
     }
 
-    Ok(final_list)
+    Ok((final_list, dedup_savings))
 }
 
 #[tokio::main]
@@ -246,12 +362,65 @@ async fn main() -> Result<()> {
     };
 
     let mut run_number = 1u64;
+    let mut previous_snapshot: Snapshot = HashMap::new();
     loop {
-        if args.interval > 0 {
-            println!("\n{} {}", "[Run]".bright_cyan().bold(), run_number);
-        }
+        let (final_list, dedup_savings) = execute_scan(&args, &config).await?;
 
-        let _ = execute_scan(&args, &config).await?;
+        let (delta_summary, next_snapshot, changes) =
+            compute_delta(&previous_snapshot, &final_list);
+        previous_snapshot = next_snapshot;
+
+        if args.display {
+            let hostname = hostname::get()
+                .unwrap_or_else(|_| std::ffi::OsString::from("unknown"))
+                .to_string_lossy()
+                .to_string();
+
+            let run_context = RunContext {
+                hostname,
+                run_number,
+                total_records: final_list.len(),
+                is_continuous: args.interval > 0,
+            };
+            display_run_header(&run_context);
+            if args.interval > 0 {
+                display_delta_summary(&delta_summary);
+            }
+
+            let unique_hashes = final_list
+                .iter()
+                .filter(|p| p.phash != "-")
+                .map(|p| p.phash.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+            let unique_ips = final_list
+                .iter()
+                .filter(|p| p.rip != "-" && p.rip != "0.0.0.0")
+                .map(|p| p.rip.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+
+            let show_deltas = args.only_deltas && args.interval > 0;
+            let display_rows: Vec<ProcessData> = if show_deltas {
+                final_list
+                    .iter()
+                    .filter(|p| changes.contains_key(&snapshot_key(p)))
+                    .cloned()
+                    .collect()
+            } else {
+                final_list.clone()
+            };
+
+            display_summary(&display_rows, unique_hashes, unique_ips, dedup_savings);
+            display_top_risks(&display_rows, 10);
+            display_threats(&display_rows);
+            let change_label =
+                |p: &ProcessData| changes.get(&snapshot_key(p)).cloned().unwrap_or_default();
+            display_results(
+                &display_rows,
+                if show_deltas { Some(&change_label) } else { None },
+            )?;
+        }
 
         if args.interval == 0 {
             break;
@@ -285,4 +454,139 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(pid: u32, rip: &str, risk_score: u8) -> ProcessData {
+        ProcessData {
+            pid,
+            pname: format!("proc{pid}.exe"),
+            rip: rip.to_string(),
+            rport: 443,
+            risk_score,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn first_run_reports_every_record_as_new() {
+        let current = [record(1, "192.0.2.1", 0), record(2, "192.0.2.2", 90)];
+        let (delta, snapshot, changed) = compute_delta(&HashMap::new(), &current);
+
+        assert_eq!(delta.new_count, 2);
+        assert_eq!(delta.persistent_count, 0);
+        assert_eq!(delta.resolved_count, 0);
+        assert_eq!(delta.critical_count, 1);
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(changed.len(), 2);
+    }
+
+    #[test]
+    fn identical_run_reports_no_changes() {
+        let current = [record(1, "192.0.2.1", 0)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &current);
+        let (delta, _, changed) = compute_delta(&snapshot, &current);
+
+        assert_eq!(delta.new_count, 0);
+        assert_eq!(delta.changed_count, 0);
+        assert_eq!(delta.persistent_count, 1);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn detects_changed_new_and_resolved_records() {
+        let before = [record(1, "192.0.2.1", 0), record(2, "192.0.2.2", 0)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
+        let after = [record(1, "192.0.2.1", 60), record(3, "192.0.2.3", 0)];
+        let (delta, _, changed) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.changed_count, 1);
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+        assert!(changed.contains_key(&snapshot_key(&after[0])));
+        assert!(changed.contains_key(&snapshot_key(&after[1])));
+    }
+
+    fn listener(pid: u32, protocol: &str, lport: u16) -> ProcessData {
+        ProcessData {
+            lip: "0.0.0.0".to_string(),
+            lport,
+            rport: 0,
+            protocol: protocol.into(),
+            ..record(pid, "0.0.0.0", 0)
+        }
+    }
+
+    #[test]
+    fn detects_new_and_closed_listening_ports_in_same_process() {
+        let before = [listener(1, "TCP", 8080), listener(1, "TCP", 8081)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
+        let after = [listener(1, "TCP", 8080), listener(1, "TCP", 4444)];
+        let (delta, _, changed) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+        assert_eq!(changed.len(), 1);
+        assert!(changed.contains_key(&snapshot_key(&after[1])));
+    }
+
+    #[test]
+    fn distinguishes_tcp_and_udp_on_same_port() {
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[listener(1, "TCP", 53)]);
+        let after = [listener(1, "TCP", 53), listener(1, "UDP", 53)];
+        let (delta, _, _) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+    }
+
+    #[test]
+    fn reconnecting_from_another_local_port_is_not_new() {
+        let mut before = record(1, "192.0.2.1", 0);
+        before.lport = 50000;
+        let mut after = before.clone();
+        after.lport = 50001;
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[before]);
+        let (delta, _, _) = compute_delta(&snapshot, &[after]);
+
+        assert_eq!(delta.new_count, 0);
+        assert_eq!(delta.persistent_count, 1);
+    }
+
+    #[test]
+    fn detects_same_process_running_as_another_user() {
+        let mut before = record(1, "192.0.2.1", 0);
+        before.puser = "HOST\\alice".to_string();
+        let mut after = before.clone();
+        after.puser = "HOST\\bob".to_string();
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[before]);
+        let (delta, _, changed) = compute_delta(&snapshot, &[after]);
+
+        assert_eq!(delta.changed_count, 1);
+        assert_eq!(
+            changed.values().collect::<Vec<_>>(),
+            vec!["user changed"]
+        );
+    }
+
+    #[test]
+    fn reports_why_each_record_is_listed() {
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[record(1, "192.0.2.1", 0)]);
+        let mut updated = record(1, "192.0.2.1", 60);
+        updated.hunt_flags = vec!["example".to_string()];
+        updated.rip_cti_malware = "example".to_string();
+        let after = [updated, record(2, "192.0.2.2", 0)];
+        let (_, _, changes) = compute_delta(&snapshot, &after);
+
+        assert_eq!(
+            changes[&snapshot_key(&after[0])],
+            "risk, flags, IP intel changed"
+        );
+        assert_eq!(changes[&snapshot_key(&after[1])], "new");
+    }
 }
