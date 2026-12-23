@@ -25,6 +25,13 @@ fn usable_key(text: &str) -> Option<String> {
 }
 
 impl Config {
+    /// Use the key from the environment instead of the one from the file. If the variable is set
+    /// but empty, no key is used.
+    fn use_env_key(&mut self, env_key: &str) {
+        self.threatfox_api_key = usable_key(env_key);
+        self.key_loaded_from_config = false;
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let mut config = Config::default();
 
@@ -90,12 +97,8 @@ impl Config {
         }
 
         // Environment variable takes precedence over config file
-        if let Some(env_key) = env::var("THREATFOX_API_KEY")
-            .ok()
-            .and_then(|key| usable_key(&key))
-        {
-            config.threatfox_api_key = Some(env_key);
-            config.key_loaded_from_config = false;
+        if let Ok(env_key) = env::var("THREATFOX_API_KEY") {
+            config.use_env_key(&env_key);
         }
 
         // Log configuration status
@@ -138,5 +141,23 @@ mod tests {
             assert_eq!(usable_key(text), None, "{text:?}");
         }
         assert_eq!(usable_key(" \"abc123\" ").as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn environment_replaces_the_key_from_the_file() {
+        for (env_key, expected) in [
+            ("other", Some("other")),
+            ("", None),
+            ("key_goes_here", None),
+        ] {
+            let mut config = Config {
+                threatfox_api_key: Some("abc123".to_string()),
+                key_loaded_from_config: true,
+                ..Config::default()
+            };
+            config.use_env_key(env_key);
+            assert_eq!(config.threatfox_api_key.as_deref(), expected);
+            assert!(!config.key_loaded_from_config);
+        }
     }
 }

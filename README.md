@@ -7,7 +7,7 @@
  / ____/ /_/ / /_/ /  / /_/ / / / / / / / /_/ / / / /
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
-    Windows Security Analysis Tool v2.3.1
+    Windows Security Analysis Tool v2.3.2
     Hunt Evil | CTI Enrichment | Network Forensics
 ```
 
@@ -218,7 +218,7 @@ $env:THREATFOX_API_KEY = "your_api_key_here"
 #### Priority Order
 
 Patrolman checks for API keys in this order:
-1. **Environment variable** (`THREATFOX_API_KEY`)
+1. **Environment variable** (`THREATFOX_API_KEY`). If it is set but empty, no key is used.
 2. **Configuration file** (`patrolman.conf`)
 3. **None** - Running in limited mode (RIPE lookups only)
 
@@ -291,7 +291,7 @@ Options:
  / ____/ /_/ / /_/ /  / /_/ / / / / / / / /_/ / / / /
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
-    Windows Security Analysis Tool v2.3.1
+    Windows Security Analysis Tool v2.3.2
     Hunt Evil | CTI Enrichment | Network Forensics
 
 [*] Networked process enumeration
@@ -329,7 +329,7 @@ flowchart LR
 
 ### Performance Optimizations
 
-Patrolman v2.3.1 includes production-grade optimizations:
+Patrolman v2.3.2 includes production-grade optimizations:
 
 | Optimization | Description |
 |--------------|-------------|
