@@ -65,6 +65,10 @@ pub struct Args {
     /// In continuous mode, print only records that are new or changed since previous run
     #[arg(long, default_value_t = false)]
     pub only_deltas: bool,
+
+    /// Exit with code 3 if an anomaly or malware was found
+    #[arg(long, default_value_t = false)]
+    pub exit_code: bool,
 }
 
 impl Args {

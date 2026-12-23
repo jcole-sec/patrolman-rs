@@ -76,6 +76,22 @@ impl ProcessData {
         self.protocol.as_ref() != BLANK
     }
 
+    /// Whether ThreatFox or MalwareBazaar know the program or the remote IP as malware
+    pub fn has_malware(&self) -> bool {
+        [
+            &self.hash_cti_malware,
+            &self.rip_cti_malware,
+            &self.hash_mb_file_type,
+        ]
+        .into_iter()
+        .any(|value| !matches!(value.as_str(), "" | BLANK))
+    }
+
+    /// Whether the record has an anomaly or a malware match
+    pub fn has_finding(&self) -> bool {
+        !self.hunt_flags.is_empty() || self.has_malware()
+    }
+
     /// Whether the record is a connection to another address. Listening ports and UDP sockets
     /// have none.
     pub fn has_remote(&self) -> bool {

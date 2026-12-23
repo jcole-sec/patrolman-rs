@@ -98,6 +98,19 @@ Patrolman can run once (default) or continuously on an interval:
 
 When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`. Resolved records, which were there in the previous run and are gone now, are listed below the summary (at most 20), for example `resolved: app.exe (PID 4321) to 192.0.2.1:443`.
 
+### Exit Codes
+
+With `--exit-code`, a script or a scheduled task can tell whether something was found:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Nothing was found |
+| 1 | The scan failed |
+| 2 | An option was not valid |
+| 3 | At least one process in the results has an anomaly or a malware match |
+
+In continuous mode, the code is 3 if any of the scans found something. Without `--exit-code`, it is 0 also if something was found.
+
 ### Risk Scoring
 
 Each process record now includes a normalized `risk_score` (`0-100`) based on:

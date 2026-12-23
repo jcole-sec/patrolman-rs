@@ -11,6 +11,7 @@ use chrono::Local;
 use colored::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -32,10 +33,7 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
         score = score.saturating_add((p.hunt_flags.len() as u8).saturating_mul(10).min(30));
     }
 
-    let has_malware = (p.hash_cti_malware != "-" && !p.hash_cti_malware.is_empty())
-        || (p.rip_cti_malware != "-" && !p.rip_cti_malware.is_empty())
-        || (p.hash_mb_file_type != "-" && !p.hash_mb_file_type.is_empty());
-    if has_malware {
+    if p.has_malware() {
         score = score.saturating_add(40);
     }
 
@@ -51,6 +49,9 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
 
     score.min(100)
 }
+
+/// The exit code with `--exit-code` if anything was found. An error is 1, and wrong options are 2.
+const FOUND: u8 = 3;
 
 /// The number of processes that the records are about
 fn count_processes(records: &[ProcessData]) -> usize {
@@ -254,14 +255,7 @@ async fn look_up(records: Vec<ProcessData>, config: &Config) -> Result<Vec<Proce
         return Ok(enriched);
     }
 
-    let threat_count = enriched
-        .iter()
-        .filter(|p| {
-            (p.hash_cti_malware != "-" && !p.hash_cti_malware.is_empty())
-                || (p.hash_mb_file_type != "-" && !p.hash_mb_file_type.is_empty())
-                || (p.rip_cti_malware != "-" && !p.rip_cti_malware.is_empty())
-        })
-        .count();
+    let threat_count = enriched.iter().filter(|p| p.has_malware()).count();
     display_phase(
         "CTI enrichment (ThreatFox + MalwareBazaar + RIPE)",
         PhaseStatus::Complete(threat_count),
@@ -389,7 +383,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     // Initialize logger
     env_logger::Builder::from_default_env()
         .filter_level(log::LevelFilter::Info)
@@ -444,10 +438,13 @@ async fn main() -> Result<()> {
         None
     };
 
+    let mut found = false; // by any of the scans
     let mut run_number = 1u64;
     let mut previous_snapshot: Snapshot = HashMap::new();
     loop {
         let (final_list, dedup_savings) = execute_scan(&args, &config).await?;
+
+        found |= final_list.iter().any(ProcessData::has_finding);
 
         let (delta_summary, next_snapshot, changes) =
             compute_delta(&previous_snapshot, &final_list);
@@ -543,12 +540,43 @@ async fn main() -> Result<()> {
         run_number += 1;
     }
 
-    Ok(())
+    Ok(if args.exit_code && found {
+        ExitCode::from(FOUND)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anomalies_and_malware_matches_are_findings() {
+        let clean = record(1, "9.9.9.9", 10);
+        let empty = ProcessData {
+            hash_cti_malware: String::new(),
+            rip_cti_malware: String::new(),
+            hash_mb_file_type: String::new(),
+            ..clean.clone()
+        };
+        assert!(!clean.has_finding() && !empty.has_finding());
+
+        let mut flagged = clean.clone();
+        flagged.hunt_flags = vec!["LSASS parent should be WinInit".to_string()];
+        assert!(flagged.has_finding() && !flagged.has_malware());
+
+        let set: [fn(&mut ProcessData) -> &mut String; 3] = [
+            |p| &mut p.hash_cti_malware,
+            |p| &mut p.rip_cti_malware,
+            |p| &mut p.hash_mb_file_type,
+        ];
+        for field in set {
+            let mut malware = clean.clone();
+            *field(&mut malware) = "QakBot".to_string();
+            assert!(malware.has_finding() && malware.has_malware());
+        }
+    }
 
     fn record(pid: u32, rip: &str, risk_score: u8) -> ProcessData {
         ProcessData {
