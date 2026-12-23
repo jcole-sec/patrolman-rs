@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sysinfo::System;
@@ -32,7 +32,7 @@ pub fn get_ip_type(ip: &str) -> String {
     }
 
     if let Ok(addr) = ip.parse::<IpAddr>() {
-        match addr.to_canonical() {
+        match real_address(addr) {
             IpAddr::V4(ipv4) => {
                 let [first, second, ..] = ipv4.octets();
                 if ipv4.is_unspecified() {
@@ -65,10 +65,7 @@ pub fn get_ip_type(ip: &str) -> String {
                     "PRIVATE".to_string()
                 } else if ipv6.is_unicast_link_local() {
                     "LINK_LOCAL".to_string()
-                } else if ipv6.segments()[0] & 0xe000 == 0x2000
-                    || ipv6.segments()[..2] == [0x64, 0xff9b]
-                {
-                    // Internet addresses start with 2 or 3. 64:ff9b:: stands for IPv4 addresses.
+                } else if is_public_ipv6(&ipv6) {
                     "PUBLIC".to_string()
                 } else {
                     "RESERVED".to_string()
@@ -77,6 +74,39 @@ pub fn get_ip_type(ip: &str) -> String {
         }
     } else {
         BLANK.to_string()
+    }
+}
+
+/// The IPv4 address that an IPv6 address stands for, or else the address itself. Networks
+/// without IPv4 reach 192.0.2.1 as 64:ff9b::c000:201 (NAT64).
+fn real_address(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(ipv6) => match ipv6.segments() {
+            [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+                Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)).into()
+            }
+            _ => address,
+        },
+        ipv4 => ipv4,
+    }
+}
+
+/// The address to ask the lookup services about
+pub fn lookup_address(ip: &str) -> String {
+    ip.parse()
+        .map_or_else(|_| ip.to_string(), |ip| real_address(ip).to_string())
+}
+
+/// Whether an IPv6 address can be reached over the internet. Such addresses start with 2 or 3,
+/// except for some special ones: https://www.iana.org/assignments/iana-ipv6-special-registry
+fn is_public_ipv6(address: &Ipv6Addr) -> bool {
+    match address.segments() {
+        [0x2001, 0xdb8, ..] | [0x3fff, 0..=0xfff, ..] => false, // for documentation
+        // 2001::/23 is reserved, except for these parts of it
+        [0x2001, 0 | 3 | 0x20..=0x3f, ..] | [0x2001, 4, 0x112, ..] => true,
+        [0x2001, 1, 0, 0, 0, 0, 0, 1..=3] => true,
+        [0x2001, 0..=0x1ff, ..] => false,
+        [first, ..] => first & 0xe000 == 0x2000,
     }
 }
 
@@ -559,8 +589,27 @@ mod tests {
             ("127.0.0.1", "LOOPBACK"),
             ("::1", "LOOPBACK"),
             ("2001:4860:4860::8888", "PUBLIC"),
-            ("3fff::1", "PUBLIC"),
+            ("3fff:1000::1", "PUBLIC"),
+            ("3fff:fff::1", "RESERVED"),
+            ("2001:db8::1", "RESERVED"),
+            ("2001:2::1", "RESERVED"),
+            ("2001:2:1::1", "RESERVED"),
+            ("2001:10::1", "RESERVED"),
+            ("2001:20::1", "PUBLIC"),
+            ("2001:3f::1", "PUBLIC"),
+            ("2001:40::1", "RESERVED"),
+            ("2001:100::1", "RESERVED"),
+            ("2001:1ff::1", "RESERVED"),
+            ("2001:200::1", "PUBLIC"),
+            ("2001::1", "PUBLIC"),
+            ("2001:1::3", "PUBLIC"),
+            ("2001:1::4", "RESERVED"),
+            ("2001:3::1", "PUBLIC"),
+            ("2001:4:112::1", "PUBLIC"),
+            ("2001:4:113::1", "RESERVED"),
+            ("64:ff9b:1::1", "RESERVED"),
             ("64:ff9b::808:808", "PUBLIC"),
+            ("64:ff9b::a01:203", "PRIVATE"),
             ("::ffff:8.8.8.8", "PUBLIC"),
             ("::ffff:10.1.2.3", "PRIVATE"),
             ("fd00::1", "PRIVATE"),
