@@ -55,13 +55,15 @@ is_allowed_file() {
   return 1
 }
 
-# ── Check if matched text is allowlisted content ─────────────────────────────
+# ── Check if a line only matches because of allowlisted content ──────────────
+# Allowlisted strings are masked and the rest of the line is checked again, so an
+# allowlisted value cannot hide another secret on the same line.
 is_allowed_content() {
-  local match="$1"
+  local line="$1" pattern="$2"
   for ac in "${ALLOWED_CONTENT[@]+"${ALLOWED_CONTENT[@]}"}"; do
-    [[ "$match" == *"$ac"* ]] && return 0
+    line="${line//"$ac"/<>}"
   done
-  return 1
+  ! grep -qEi "$pattern" <<< "$line"
 }
 
 # ── Secret patterns ──────────────────────────────────────────────────────────
@@ -119,7 +121,7 @@ while IFS= read -r file; do
     matches=$(grep -nEi "$pattern" "$file" 2>/dev/null || true)
     if [[ -n "$matches" ]]; then
       while IFS= read -r match_line; do
-        if ! is_allowed_content "$match_line"; then
+        if ! is_allowed_content "$match_line" "$pattern"; then
           echo -e "${RED}[SECRET DETECTED]${NC} ${YELLOW}${label}${NC}"
           echo "  File: $file"
           echo "  $match_line"
