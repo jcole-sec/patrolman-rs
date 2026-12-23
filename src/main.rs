@@ -52,19 +52,32 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
+/// Identity of a record across runs.
+///
+/// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
+/// local endpoint, so each port a process opens is tracked separately. Connections are
+/// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
 fn snapshot_key(p: &ProcessData) -> String {
-    format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+    if p.rip == "0.0.0.0" || p.rip == "-" {
+        format!(
+            "{}|{}|{}|local|{}|{}",
+            p.pid, p.pname, p.protocol, p.lip, p.lport
+        )
+    } else {
+        format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+    }
 }
 
 fn process_signature(p: &ProcessData) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         p.risk_score,
         p.hunt_flags.join("|"),
         p.hash_cti_malware,
         p.hash_mb_signature,
         p.rip_cti_malware,
-        p.ppath
+        p.ppath,
+        p.puser
     )
 }
 
@@ -444,5 +457,65 @@ mod tests {
         assert_eq!(delta.persistent_count, 1);
         assert!(changed.contains(&snapshot_key(&after[0])));
         assert!(changed.contains(&snapshot_key(&after[1])));
+    }
+
+    fn listener(pid: u32, protocol: &str, lport: u16) -> ProcessData {
+        ProcessData {
+            lip: "0.0.0.0".to_string(),
+            lport,
+            rport: 0,
+            protocol: protocol.into(),
+            ..record(pid, "0.0.0.0", 0)
+        }
+    }
+
+    #[test]
+    fn detects_new_and_closed_listening_ports_in_same_process() {
+        let before = [listener(1, "TCP", 8080), listener(1, "TCP", 8081)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
+        let after = [listener(1, "TCP", 8080), listener(1, "TCP", 4444)];
+        let (delta, _, changed) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+        assert_eq!(changed.len(), 1);
+        assert!(changed.contains(&snapshot_key(&after[1])));
+    }
+
+    #[test]
+    fn distinguishes_tcp_and_udp_on_same_port() {
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[listener(1, "TCP", 53)]);
+        let after = [listener(1, "TCP", 53), listener(1, "UDP", 53)];
+        let (delta, _, _) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+    }
+
+    #[test]
+    fn reconnecting_from_another_local_port_is_not_new() {
+        let mut before = record(1, "192.0.2.1", 0);
+        before.lport = 50000;
+        let mut after = before.clone();
+        after.lport = 50001;
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[before]);
+        let (delta, _, _) = compute_delta(&snapshot, &[after]);
+
+        assert_eq!(delta.new_count, 0);
+        assert_eq!(delta.persistent_count, 1);
+    }
+
+    #[test]
+    fn detects_same_process_running_as_another_user() {
+        let mut before = record(1, "192.0.2.1", 0);
+        before.puser = "HOST\\alice".to_string();
+        let mut after = before.clone();
+        after.puser = "HOST\\bob".to_string();
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[before]);
+        let (delta, _, changed) = compute_delta(&snapshot, &[after]);
+
+        assert_eq!(delta.changed_count, 1);
+        assert_eq!(changed.len(), 1);
     }
 }
