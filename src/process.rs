@@ -22,6 +22,8 @@ use windows::Win32::System::Threading::{
 use crate::types::{ProcessData, BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
+///
+/// Listening ports and UDP sockets have the remote address 0.0.0.0, which is UNSPECIFIED.
 pub fn get_ip_type(ip: &str) -> String {
     if ip == BLANK || ip.is_empty() {
         return BLANK.to_string();
@@ -30,7 +32,10 @@ pub fn get_ip_type(ip: &str) -> String {
     if let Ok(addr) = ip.parse::<IpAddr>() {
         match addr {
             IpAddr::V4(ipv4) => {
-                if ipv4.is_loopback() {
+                let [first, second, ..] = ipv4.octets();
+                if ipv4.is_unspecified() {
+                    "UNSPECIFIED".to_string()
+                } else if ipv4.is_loopback() {
                     "LOOPBACK".to_string()
                 } else if ipv4.is_private() {
                     "PRIVATE".to_string()
@@ -38,12 +43,19 @@ pub fn get_ip_type(ip: &str) -> String {
                     "LINK_LOCAL".to_string()
                 } else if ipv4.is_multicast() {
                     "MULTICAST".to_string()
+                } else if ipv4.is_broadcast() {
+                    "BROADCAST".to_string()
+                } else if first == 100 && (64..128).contains(&second) {
+                    // Used between a provider and its customers, not on the internet
+                    "SHARED".to_string()
                 } else {
                     "PUBLIC".to_string()
                 }
             }
             IpAddr::V6(ipv6) => {
-                if ipv6.is_loopback() {
+                if ipv6.is_unspecified() {
+                    "UNSPECIFIED".to_string()
+                } else if ipv6.is_loopback() {
                     "LOOPBACK".to_string()
                 } else if ipv6.is_multicast() {
                     "MULTICAST".to_string()
@@ -574,6 +586,32 @@ fn get_test_data() -> Vec<ProcessData> {
 mod tests {
     use super::*;
     use crate::huntevil::run_huntevil_checks;
+
+    #[test]
+    fn only_internet_addresses_are_public() {
+        for (ip, expected) in [
+            ("8.8.8.8", "PUBLIC"),
+            ("100.63.255.255", "PUBLIC"),
+            ("100.128.0.0", "PUBLIC"),
+            ("0.0.0.0", "UNSPECIFIED"),
+            ("::", "UNSPECIFIED"),
+            ("127.0.0.1", "LOOPBACK"),
+            ("::1", "LOOPBACK"),
+            ("10.1.2.3", "PRIVATE"),
+            ("172.16.0.1", "PRIVATE"),
+            ("192.168.1.1", "PRIVATE"),
+            ("169.254.1.1", "LINK_LOCAL"),
+            ("224.0.0.1", "MULTICAST"),
+            ("255.255.255.255", "BROADCAST"),
+            ("100.64.0.0", "SHARED"),
+            ("100.127.255.255", "SHARED"),
+            ("-", "-"),
+            ("", "-"),
+            ("no address", "-"),
+        ] {
+            assert_eq!(get_ip_type(ip), expected, "{ip}");
+        }
+    }
 
     #[test]
     fn account_name_is_complete() {
