@@ -57,11 +57,25 @@ is_allowed_file() {
 
 # ── Check if a line only matches because of allowlisted content ──────────────
 # Allowlisted strings are masked and the rest of the line is checked again, so an
-# allowlisted value cannot hide another secret on the same line.
+# allowlisted value cannot hide another secret on the same line. Only whole values
+# are masked: a longer value that merely contains an allowlisted string is kept.
 is_allowed_content() {
-  local line="$1" pattern="$2"
+  local line="$1" pattern="$2" ac masked before after
+  local value_start='[A-Za-z0-9/+_@!#$%^&*-]$' value_end='^[A-Za-z0-9/+=_@!#$%^&*-]'
   for ac in "${ALLOWED_CONTENT[@]+"${ALLOWED_CONTENT[@]}"}"; do
-    line="${line//"$ac"/<>}"
+    [[ -n "$ac" ]] || continue
+    masked=""
+    while [[ "$line" == *"$ac"* ]]; do
+      before="${line%%"$ac"*}"
+      after="${line#*"$ac"}"
+      if [[ "$masked$before" =~ $value_start || "$after" =~ $value_end ]]; then
+        masked+="$before$ac"
+      else
+        masked+="$before<>"
+      fi
+      line="$after"
+    done
+    line="$masked$line"
   done
   ! grep -qEi "$pattern" <<< "$line"
 }
