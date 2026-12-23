@@ -79,9 +79,12 @@ fn ntohs(port: u16) -> u16 {
     u16::from_be(port)
 }
 
+/// Local address, local port, remote address and remote port of each socket, by process ID
+type ConnectionsByPid = HashMap<u32, Vec<(String, u16, String, u16)>>;
+
 /// Get TCP connections for all processes using Windows API
-fn get_tcp_connections() -> Result<HashMap<u32, Vec<(String, u16, String, u16)>>> {
-    let mut connections: HashMap<u32, Vec<(String, u16, String, u16)>> = HashMap::new();
+fn get_tcp_connections() -> Result<ConnectionsByPid> {
+    let mut connections: ConnectionsByPid = HashMap::new();
 
     unsafe {
         // First call to get the required buffer size
@@ -140,7 +143,7 @@ fn get_tcp_connections() -> Result<HashMap<u32, Vec<(String, u16, String, u16)>>
 
             connections
                 .entry(pid)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push((lip, lport, rip, rport));
         }
     }
@@ -149,8 +152,8 @@ fn get_tcp_connections() -> Result<HashMap<u32, Vec<(String, u16, String, u16)>>
 }
 
 /// Get UDP connections for all processes using Windows API
-fn get_udp_connections() -> Result<HashMap<u32, Vec<(String, u16, String, u16)>>> {
-    let mut connections: HashMap<u32, Vec<(String, u16, String, u16)>> = HashMap::new();
+fn get_udp_connections() -> Result<ConnectionsByPid> {
+    let mut connections: ConnectionsByPid = HashMap::new();
 
     unsafe {
         // First call to get the required buffer size
@@ -204,7 +207,7 @@ fn get_udp_connections() -> Result<HashMap<u32, Vec<(String, u16, String, u16)>>
 
             connections
                 .entry(pid)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push((lip, lport, rip, rport));
         }
     }
@@ -235,7 +238,7 @@ fn get_process_name_by_pid(pid: u32) -> String {
         let path = String::from_utf16_lossy(&buffer[..result as usize]);
 
         // Extract just the filename from the full path
-        if let Some(filename) = path.split('\\').last() {
+        if let Some(filename) = path.split('\\').next_back() {
             filename.to_string()
         } else {
             path
