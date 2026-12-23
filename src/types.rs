@@ -21,6 +21,10 @@ pub struct ProcessData {
     pub cmdline: String,
     pub phash: String,
 
+    // When the process started, in seconds. Only for telling apart processes with the same ID.
+    #[serde(skip)]
+    pub started: u64,
+
     // Network information - using Arc<str> for common values
     pub lip: String,
     pub lport: u16,
@@ -115,6 +119,7 @@ impl Default for ProcessData {
             puser: BLANK.to_string(),
             cmdline: BLANK.to_string(),
             phash: BLANK.to_string(),
+            started: 0,
             lip: BLANK.to_string(),
             lport: 0,
             rip: BLANK.to_string(),

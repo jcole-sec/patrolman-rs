@@ -77,14 +77,14 @@ fn count_unreadable(records: &[ProcessData]) -> usize {
 /// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
 /// local endpoint, so each port a process opens is tracked separately. Connections are
 /// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
+/// Windows can give the ID of a process that has exited to a new one, which then has another
+/// start time.
 fn snapshot_key(p: &ProcessData) -> String {
+    let process = format!("{}|{}|{}", p.pid, p.started, p.pname);
     if !p.has_remote() {
-        format!(
-            "{}|{}|{}|local|{}|{}",
-            p.pid, p.pname, p.protocol, p.lip, p.lport
-        )
+        format!("{process}|{}|local|{}|{}", p.protocol, p.lip, p.lport)
     } else {
-        format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+        format!("{process}|{}|{}", p.rip, p.rport)
     }
 }
 
@@ -577,6 +577,20 @@ mod tests {
             protocol: protocol.into(),
             ..record(pid, "0.0.0.0", 0)
         }
+    }
+
+    #[test]
+    fn a_restarted_process_is_new_even_with_the_same_id() {
+        let mut before = record(1, "-", 0);
+        before.protocol = "-".into();
+        before.started = 100;
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), std::slice::from_ref(&before));
+        let (delta, _, _) = compute_delta(&snapshot, std::slice::from_ref(&before));
+        assert_eq!((delta.new_count, delta.resolved_count), (0, 0));
+        let mut after = before.clone();
+        after.started = 200;
+        let (delta, _, _) = compute_delta(&snapshot, &[after]);
+        assert_eq!((delta.new_count, delta.resolved_count), (1, 1));
     }
 
     #[test]

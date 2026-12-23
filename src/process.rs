@@ -504,6 +504,7 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             puser,
             cmdline,
             phash,
+            started: process.start_time(),
             protocol: INTERNED_BLANK.clone(),
             ..Default::default()
         };
