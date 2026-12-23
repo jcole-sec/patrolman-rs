@@ -7,7 +7,7 @@
  / ____/ /_/ / /_/ /  / /_/ / / / / / / / /_/ / / / /
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
-    Windows Security Analysis Tool v2.2.0
+    Windows Security Analysis Tool v2.3.0
     Hunt Evil | CTI Enrichment | Network Forensics
 ```
 
@@ -283,7 +283,7 @@ Options:
  / ____/ /_/ / /_/ /  / /_/ / / / / / / / /_/ / / / /
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
-    Windows Security Analysis Tool v2.2.0
+    Windows Security Analysis Tool v2.3.0
     Hunt Evil | CTI Enrichment | Network Forensics
 
 [*] Networked process enumeration
@@ -321,7 +321,7 @@ flowchart LR
 
 ### Performance Optimizations
 
-Patrolman v2.2.0 includes production-grade optimizations:
+Patrolman v2.3.0 includes production-grade optimizations:
 
 | Optimization | Description |
 |--------------|-------------|
