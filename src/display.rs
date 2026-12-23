@@ -480,7 +480,7 @@ fn build_results_table(
                 Cell::new(pdata.risk_score.to_string()),
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
                 Cell::new(local_port_label(pdata)),
-                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 26)),
+                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 47)),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
             ];
@@ -533,7 +533,7 @@ fn build_results_table(
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
                 Cell::new(truncate_with_ellipsis(&pdata.puser, 22)),
                 Cell::new(local_port_label(pdata)),
-                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 30)),
+                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 47)),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
             ];

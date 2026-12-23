@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use crate::config::Config;
-use crate::process::get_ip_type;
+use crate::process::{get_ip_type, lookup_address};
 use crate::types::{ProcessData, BLANK};
 
 const THREATFOX_URL: &str = "https://threatfox-api.abuse.ch/api/v1/";
@@ -377,7 +377,7 @@ impl Services {
         let ips: HashSet<String> = records
             .iter()
             .filter(|p| get_ip_type(&p.rip) == "PUBLIC")
-            .map(|p| p.rip.clone())
+            .map(|p| lookup_address(&p.rip))
             .collect();
         debug!(
             "Deduplication: {} processes -> {} unique hashes, {} unique IPs",
@@ -412,6 +412,7 @@ impl Services {
         );
 
         for p in &mut records {
+            let ip = lookup_address(&p.rip);
             let failed = &mut p.failed_lookups;
             if let Some(data) = threatfox_hashes.apply(&p.phash, failed) {
                 p.hash_cti_confidence = or_blank(&data.confidence_level.map(|c| c.to_string()));
@@ -423,14 +424,14 @@ impl Services {
                 p.hash_mb_tags = or_blank(&data.tags.as_ref().map(|tags| tags.join(", ")));
                 p.hash_mb_file_type = or_blank(&data.file_type);
             }
-            if let Some(data) = ripe.apply(&p.rip, failed) {
+            if let Some(data) = ripe.apply(&ip, failed) {
                 let first =
                     |keys: &[&str]| or_blank(&keys.iter().find_map(|k| data.get(*k).cloned()));
                 p.rip_cidr = first(&["CIDR", "inetnum", "inet6num"]);
                 p.rip_netname = first(&["netname", "NetName"]);
                 p.rip_country = first(&["country", "Country"]);
             }
-            if let Some(data) = threatfox_ips.apply(&p.rip, failed) {
+            if let Some(data) = threatfox_ips.apply(&ip, failed) {
                 p.rip_cti_confidence = or_blank(&data.confidence_level.map(|c| c.to_string()));
                 p.rip_cti_threat_type = or_blank(&data.threat_type);
                 p.rip_cti_malware = or_blank(&data.malware_printable);
@@ -536,6 +537,13 @@ mod tests {
         }
     }
 
+    fn record_without_hash() -> ProcessData {
+        ProcessData {
+            rip: IP.to_string(),
+            ..Default::default()
+        }
+    }
+
     async fn enrich(
         threatfox: String,
         malwarebazaar: String,
@@ -589,6 +597,31 @@ mod tests {
             [&p.rip_cidr, &p.rip_netname, &p.rip_country],
             ["203.0.113.0/24", "EXAMPLE", "US"]
         );
+    }
+
+    #[tokio::test]
+    async fn services_are_asked_about_the_ipv4_address_behind_nat64() {
+        let services = Services {
+            threatfox_url: serve(
+                200,
+                r#"{"query_status": "ok", "data": [{"ioc": "203.0.113.25:443", "malware_printable": "QakBot"}]}"#,
+            ),
+            ripe_url: serve(
+                200,
+                r#"{"data": {"records": [[{"key": "country", "value": "US"}]]}}"#,
+            ),
+            ..Services::new(Some("key".to_string())).unwrap()
+        };
+        let mut p = record_without_hash();
+        p.rip = "64:ff9b::cb00:7119".to_string();
+        let (records, problems) = services
+            .enrich(vec![p, record_without_hash()], Duration::ZERO, NO_RETRIES)
+            .await;
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(records[0].rip, "64:ff9b::cb00:7119");
+        for p in records {
+            assert_eq!([&p.rip_cti_malware, &p.rip_country], ["QakBot", "US"]);
+        }
     }
 
     #[tokio::test]
