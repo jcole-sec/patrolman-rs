@@ -307,6 +307,7 @@ Options:
       --interval   Repeat scans every N seconds (0 = run once)
       --duration   Stop continuous mode after N minutes (0 = run until interrupted)
       --only-deltas In continuous mode, print only records that are new or changed since previous run
+      --exit-code  Exit with code 3 if an anomaly or malware was found
   -h, --help       Print help
   -V, --version    Print version
 ```
