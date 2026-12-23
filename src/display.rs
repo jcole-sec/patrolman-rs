@@ -457,7 +457,8 @@ fn build_results_table(
     let with_state = term_width >= 125;
 
     let mut table = Table::new();
-    table.load_preset(ASCII_FULL);
+    table.load_style(ASCII_FULL);
+    table.set_truncation_indicator("...");
     table.set_width(term_width.saturating_sub(1));
     table.set_content_arrangement(ContentArrangement::Dynamic);
 
