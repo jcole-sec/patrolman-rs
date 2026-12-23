@@ -17,7 +17,7 @@ fn main() {
             "FileDescription",
             "Windows Security Analysis Tool - Hunt Evil & CTI Enrichment",
         );
-        res.set("LegalCopyright", "Copyright © 2026");
+        res.set("LegalCopyright", "Copyright (c) 2026");
         res.set("CompanyName", "Patrolman Security Tools");
         res.set("OriginalFilename", "patrolman.exe");
         res.set("InternalName", "patrolman");

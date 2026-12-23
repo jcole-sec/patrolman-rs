@@ -20,7 +20,7 @@ pub fn display_banner() {
     println!(
         "{}",
         concat!(
-            "    🛡️  Windows Security Analysis Tool v",
+            "    Windows Security Analysis Tool v",
             env!("CARGO_PKG_VERSION")
         )
         .bright_white()
@@ -28,7 +28,7 @@ pub fn display_banner() {
     );
     println!(
         "{}",
-        "    Hunt Evil • CTI Enrichment • Network Forensics\n".bright_black()
+        "    Hunt Evil | CTI Enrichment | Network Forensics\n".bright_black()
     );
 }
 
@@ -36,12 +36,12 @@ pub fn display_banner() {
 pub fn display_phase(phase: &str, status: PhaseStatus) {
     match status {
         PhaseStatus::Starting => {
-            println!("{} {}", "▶".bright_cyan().bold(), phase.cyan());
+            println!("{} {}", "[*]".bright_cyan().bold(), phase.cyan());
         }
         PhaseStatus::Complete(count) => {
             println!(
                 "{} {} {}",
-                "✓".bright_green().bold(),
+                "[+]".bright_green().bold(),
                 phase.green(),
                 format!("({} items)", count).bright_black()
             );
@@ -49,7 +49,7 @@ pub fn display_phase(phase: &str, status: PhaseStatus) {
         PhaseStatus::Skipped(reason) => {
             println!(
                 "{} {} {}",
-                "⊘".bright_yellow(),
+                "[-]".bright_yellow(),
                 phase.yellow(),
                 format!("[{}]", reason).bright_black()
             );
@@ -127,14 +127,9 @@ fn truncate_with_ellipsis(value: &str, max_len: usize) -> String {
     format!("{}...", truncated)
 }
 
-fn print_summary_rule(left: char, fill: char, right: char, width: usize) {
+fn print_summary_rule(width: usize) {
     let inner_width = width.saturating_sub(2);
-    println!(
-        "{}{}{}",
-        left.to_string().bright_blue(),
-        fill.to_string().repeat(inner_width).bright_blue(),
-        right.to_string().bright_blue()
-    );
+    println!("{}", format!("+{}+", "=".repeat(inner_width)).bright_blue());
 }
 
 fn print_summary_row(content: &str, width: usize) {
@@ -142,7 +137,7 @@ fn print_summary_row(content: &str, width: usize) {
     let content = truncate_with_ellipsis(content, inner_width);
     println!(
         "{}",
-        format!("║ {:<inner_width$} ║", content, inner_width = inner_width).bright_blue()
+        format!("| {:<inner_width$} |", content, inner_width = inner_width).bright_blue()
     );
 }
 
@@ -202,7 +197,7 @@ pub fn display_run_header(context: &RunContext) {
 pub fn display_delta_summary(delta: &DeltaSummary) {
     println!(
         "{} {} {} {} {}",
-        "[Δ]".bright_cyan().bold(),
+        "[Delta]".bright_cyan().bold(),
         format!("new: {}", delta.new_count).bright_green(),
         format!("changed: {}", delta.changed_count).bright_yellow(),
         format!("resolved: {}", delta.resolved_count).bright_blue(),
@@ -249,17 +244,17 @@ pub fn display_summary(
         .count();
 
     println!();
-    print_summary_rule('╔', '═', '╗', summary_width);
-    print_summary_row("📊 SCAN SUMMARY", summary_width);
-    print_summary_rule('╠', '═', '╣', summary_width);
+    print_summary_rule(summary_width);
+    print_summary_row("SCAN SUMMARY", summary_width);
+    print_summary_rule(summary_width);
     print_summary_row("Triage-first metrics overview", summary_width);
-    print_summary_rule('╠', '═', '╣', summary_width);
+    print_summary_rule(summary_width);
 
     // Metrics row 1
     let process_str = format!("{}", total_processes);
     print_summary_row(
         &format!(
-            "📋 Processes: {}    🚩 Hunt Evil Flags: {}",
+            "Processes: {}    Hunt Evil Flags: {}",
             process_str, flagged_count
         ),
         summary_width,
@@ -269,20 +264,14 @@ pub fn display_summary(
     let public_str = format!("{}", public_ips);
     let hash_str = format!("{}", unique_hashes);
     print_summary_row(
-        &format!(
-            "🌐 Public IPs: {}    🔐 Unique Hashes: {}",
-            public_str, hash_str
-        ),
+        &format!("Public IPs: {}    Unique Hashes: {}", public_str, hash_str),
         summary_width,
     );
 
     // Metrics row 3 - Threat intelligence
     let mb_str = format!("{}", mb_hits);
     print_summary_row(
-        &format!(
-            "☠️  Threat Hits: {}    🦠 MalwareBazaar: {}",
-            threat_count, mb_str
-        ),
+        &format!("Threat Hits: {}    MalwareBazaar: {}", threat_count, mb_str),
         summary_width,
     );
 
@@ -290,14 +279,11 @@ pub fn display_summary(
     let dedup_str = format!("{} API calls saved", dedup_savings);
     let ip_str = format!("{} unique", unique_ips);
     print_summary_row(
-        &format!(
-            "⚡ Dedup Savings: {}    🔍 IP Lookups: {}",
-            dedup_str, ip_str
-        ),
+        &format!("Dedup Savings: {}    IP Lookups: {}", dedup_str, ip_str),
         summary_width,
     );
 
-    print_summary_rule('╚', '═', '╝', summary_width);
+    print_summary_rule(summary_width);
     println!();
 }
 
@@ -317,7 +303,7 @@ pub fn display_top_risks(process_list: &[ProcessData], limit: usize) {
         let remote = format!("{}:{}", pdata.rip, pdata.rport);
         println!(
             "  {} [{}|{}] {} (PID {}) local={} remote={} intel={} flag={}",
-            "►".bright_red(),
+            ">".bright_red(),
             score_label,
             band_label,
             truncate_with_ellipsis(&pdata.pname, 28).bright_white(),
@@ -357,18 +343,16 @@ pub fn display_threats(process_list: &[ProcessData]) {
     if threats.is_empty() {
         println!(
             "{}",
-            "  ✅ No threats or anomalies detected"
+            "  [+] No threats or anomalies detected"
                 .bright_green()
                 .bold()
         );
         return;
     }
 
-    println!(
-        "{}",
-        "┌─────────────────────────────────── ⚠️  DETECTIONS ───────────────────────────────────┐"
-            .bright_red()
-    );
+    let title = " DETECTIONS ";
+    let side = "-".repeat(37);
+    println!("{}", format!("+{side}{title}{side}+").bright_red());
 
     for pdata in &threats {
         let pid_str = format!("PID {}", pdata.pid);
@@ -376,8 +360,8 @@ pub fn display_threats(process_list: &[ProcessData]) {
         let score_label = colorize_for_console(pdata.risk_score, &pdata.risk_score.to_string());
         let band_label = colorize_for_console(pdata.risk_score, band);
         println!(
-            "│ {} [{}|{}] {} ({})",
-            "►".bright_red(),
+            "| {} [{}|{}] {} ({})",
+            ">".bright_red(),
             score_label,
             band_label,
             pdata.pname.bright_white().bold(),
@@ -404,26 +388,25 @@ pub fn display_threats(process_list: &[ProcessData]) {
         }
 
         println!(
-            "│   {} {}",
+            "|   {} {}",
             "Evidence:".bright_black(),
             truncate_with_ellipsis(&evidence.join("; "), 95).bright_white()
         );
 
         if pdata.ppath != "-" && !pdata.ppath.is_empty() {
             println!(
-                "│   {} {}",
+                "|   {} {}",
                 "Path:".bright_black(),
                 truncate_with_ellipsis(&pdata.ppath, 95).bright_black()
             );
         }
 
-        println!("│");
+        println!("|");
     }
 
     println!(
         "{}",
-        "└──────────────────────────────────────────────────────────────────────────────────────┘"
-            .bright_red()
+        format!("+{}+", "-".repeat(2 * side.len() + title.len())).bright_red()
     );
     println!();
 }

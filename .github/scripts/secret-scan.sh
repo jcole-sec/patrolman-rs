@@ -7,12 +7,12 @@ set -euo pipefail
 ALLOWLIST_FILE=".github/secret-scan-allowlist.txt"
 FOUND=0
 
-# ── Colour helpers (CI-friendly) ──────────────────────────────────────────────
+# -- Colour helpers (CI-friendly) ----------------------------------------------
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-# ── Load allowlist ────────────────────────────────────────────────────────────
+# -- Load allowlist ------------------------------------------------------------
 declare -a ALLOWED_FILES=()
 declare -a ALLOWED_CONTENT=()
 
@@ -31,7 +31,7 @@ if [[ -f "$ALLOWLIST_FILE" ]]; then
   done < "$ALLOWLIST_FILE"
 fi
 
-# ── Determine files to scan ──────────────────────────────────────────────────
+# -- Determine files to scan --------------------------------------------------
 # In a PR / push context, scan only changed files. Fallback: all tracked files.
 if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
   FILES=$(git diff --name-only --diff-filter=ACMRT "origin/${GITHUB_BASE_REF}..HEAD" 2>/dev/null || true)
@@ -46,7 +46,7 @@ if [[ -z "$FILES" ]]; then
   exit 0
 fi
 
-# ── Check if a file is allowlisted ───────────────────────────────────────────
+# -- Check if a file is allowlisted -------------------------------------------
 is_allowed_file() {
   local f="$1"
   for af in "${ALLOWED_FILES[@]+"${ALLOWED_FILES[@]}"}"; do
@@ -55,7 +55,7 @@ is_allowed_file() {
   return 1
 }
 
-# ── Check if every match on a line is allowlisted ────────────────────────────
+# -- Check if every match on a line is allowlisted ----------------------------
 # Each match must be a plain assignment (name, "=" or ":", value) whose whole value
 # is allowlisted. Anything else on the line, or a longer value, is still reported.
 is_allowed_content() {
@@ -76,7 +76,7 @@ is_allowed_content() {
   return 0
 }
 
-# ── Secret patterns ──────────────────────────────────────────────────────────
+# -- Secret patterns ----------------------------------------------------------
 # Each entry: "label:::regex"
 # Keep patterns broad enough to catch real leaks but narrow enough to avoid
 # false positives on code/comments.
@@ -104,10 +104,10 @@ PATTERNS=(
   "Hex Token:::(token|secret|key|hash)[[:space:]]*[=:][[:space:]]*['\"]?[0-9a-fA-F]{32,}['\"]?"
 )
 
-# ── Binary/image extensions to skip ──────────────────────────────────────────
+# -- Binary/image extensions to skip ------------------------------------------
 SKIP_EXT_RE='\.(png|jpg|jpeg|gif|ico|svg|woff2?|ttf|eot|pdf|zip|tar|gz|exe|dll|so|dylib|bin|lock)$'
 
-# ── Scan ─────────────────────────────────────────────────────────────────────
+# -- Scan ---------------------------------------------------------------------
 while IFS= read -r file; do
   [[ -z "$file" ]] && continue
 
@@ -143,16 +143,16 @@ while IFS= read -r file; do
   done
 done <<< "$FILES"
 
-# ── Result ───────────────────────────────────────────────────────────────────
+# -- Result -------------------------------------------------------------------
 echo "---"
 if [[ "$FOUND" -gt 0 ]]; then
-  echo -e "${RED}✗ Found $FOUND potential secret(s). Commit blocked.${NC}"
+  echo -e "${RED}Found $FOUND potential secret(s). Commit blocked.${NC}"
   echo ""
   echo "If a finding is a false positive, add it to $ALLOWLIST_FILE:"
   echo "  - Add the file path to skip the entire file"
   echo "  - Add 'content:<string>' to ignore a specific value"
   exit 1
 else
-  echo -e "✓ No secrets detected."
+  echo -e "No secrets detected."
   exit 0
 fi

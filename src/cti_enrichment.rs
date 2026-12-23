@@ -93,7 +93,7 @@ pub async fn run_cti_lookups(
     let unique_ip_count = unique_ips.len();
 
     debug!(
-        "Deduplication: {} processes → {} unique hashes, {} unique IPs",
+        "Deduplication: {} processes -> {} unique hashes, {} unique IPs",
         total_processes, unique_hash_count, unique_ip_count
     );
 
