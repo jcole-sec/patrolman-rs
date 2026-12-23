@@ -36,7 +36,7 @@ Patrolman is written in **Rust** for performance, safety, and reliability. It us
 
 These data attributes include:
 - Process name and ID
-- Process sockets (local and remote IP/ports, protocol), for IPv4 and IPv6
+- Process sockets (local and remote IP/ports, protocol, and the TCP state such as `LISTENING` or `ESTABLISHED`), for IPv4 and IPv6
 - Process network communication type (such as PUBLIC, PRIVATE or LOOPBACK, and UNSPECIFIED for listening ports)
 - Process path and execution parameters (command line)
 - Process SHA-256 hash
@@ -64,6 +64,8 @@ The Hunt Evil function leverages the detection logic outlined in the [SANS DFIR 
 | RuntimeBroker.exe | System32 | svchost.exe | User |
 | taskhostw.exe | System32 | svchost.exe | Varies |
 
+All running processes are checked. The results have the processes with network connections, and those without any if an anomaly was found. `--all` lists every process.
+
 Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.). The program must be directly in the expected folder of this Windows installation: a copy in `C:\Users\Public\System32` or in a folder below the real `System32` is flagged.
 
 Names that are easily mistaken for a Windows program are flagged too, such as `scvhost.exe`, `svch0st.exe` or `lsasss.exe`. They differ from one of 22 well-known names by one character or by two swapped ones.
@@ -76,7 +78,7 @@ The CTI enrichment function checks processes communicating with public remote IP
 - **ThreatFox API**: Returns malware classification, threat confidence, and IOC reputation (requires free API key)
 - **MalwareBazaar API**: Returns malware signature, file type, and tags for known malicious hashes (requires free API key)
 
-Hash lookups are performed for all processes regardless of network activity.
+Hash lookups are performed for all processes in the results. With `--all`, these are all running processes.
 
 A lookup is repeated if there was no connection or the service was busy. `api_max_retries` and `api_retry_backoff` in `patrolman.conf` set how often and how fast. Once a service has failed for a whole group of lookups, the rest are tried only once.
 
@@ -244,6 +246,9 @@ Run as administrator (required for additional data, such as user enumeration for
 # Write the files to another folder than the current one
 .\patrolman.exe --tsv --output-dir C:\Logs\patrolman
 
+# List all processes, also those without network connections or anomalies
+.\patrolman.exe --all --display
+
 # Filter to public IP connections only
 .\patrolman.exe --public --display
 
@@ -281,6 +286,7 @@ Options:
       --tsv        Enable TSV (tab-separated) output
       --output-dir Write the JSON and TSV files to this folder, which is created if needed
   -d, --display    Enable console display output
+  -a, --all        List all processes, not only those with network connections or anomalies
   -p, --public     Filter results to public IP addresses only
       --no-lookup  Do not send hashes and IP addresses to the lookup services
       --debug      Enable debug logging
@@ -304,8 +310,8 @@ Options:
     Windows Security Analysis Tool v2.3.2
     Hunt Evil | CTI Enrichment | Network Forensics
 
-[*] Networked process enumeration
-[+] Networked process enumeration (156 items)
+[*] Process enumeration
+[+] Process enumeration (156 items)
 [*] Process anomaly detection (Hunt Evil)
 [+] Process anomaly detection (12 items)
 [*] Cyber Threat Intelligence enrichment

@@ -52,6 +52,16 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
+/// The number of processes that the records are about
+fn count_processes(records: &[ProcessData]) -> usize {
+    records.iter().map(|p| p.pid).collect::<HashSet<_>>().len()
+}
+
+/// Whether a record is listed without `--all`
+fn is_notable(p: &ProcessData) -> bool {
+    p.has_socket() || !p.hunt_flags.is_empty()
+}
+
 /// The number of processes whose path or user could not be read. The kernel has no path.
 fn count_unreadable(records: &[ProcessData]) -> usize {
     records
@@ -80,14 +90,14 @@ fn prepare_output_dir(folder: &Path) -> Result<()> {
 /// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
 /// local endpoint, so each port a process opens is tracked separately. Connections are
 /// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
+/// Windows can give the ID of a process that has exited to a new one, which then has another
+/// start time.
 fn snapshot_key(p: &ProcessData) -> String {
+    let process = format!("{}|{}|{}", p.pid, p.started, p.pname);
     if !p.has_remote() {
-        format!(
-            "{}|{}|{}|local|{}|{}",
-            p.pid, p.pname, p.protocol, p.lip, p.lport
-        )
+        format!("{process}|{}|local|{}|{}", p.protocol, p.lip, p.lport)
     } else {
-        format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+        format!("{process}|{}|{}", p.rip, p.rport)
     }
 }
 
@@ -261,11 +271,11 @@ async fn look_up(records: Vec<ProcessData>, config: &Config) -> Result<Vec<Proce
 
 async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
-    display_phase("Networked process enumeration", PhaseStatus::Starting);
+    display_phase("Process enumeration", PhaseStatus::Starting);
     let process_list = get_process_list(args.test).await?;
     display_phase(
-        "Networked process enumeration",
-        PhaseStatus::Complete(process_list.len()),
+        "Process enumeration",
+        PhaseStatus::Complete(count_processes(&process_list)),
     );
 
     let unreadable = count_unreadable(&process_list);
@@ -284,7 +294,10 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         "Process anomaly detection (Hunt Evil)",
         PhaseStatus::Starting,
     );
-    let huntevil_list = run_huntevil_checks(process_list);
+    let mut huntevil_list = run_huntevil_checks(process_list);
+    if !args.all {
+        huntevil_list.retain(is_notable);
+    }
     let flagged_count = huntevil_list
         .iter()
         .filter(|p| !p.hunt_flags.is_empty())
@@ -614,6 +627,20 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_process_is_new_even_with_the_same_id() {
+        let mut before = record(1, "-", 0);
+        before.protocol = "-".into();
+        before.started = 100;
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), std::slice::from_ref(&before));
+        let (delta, _, _) = compute_delta(&snapshot, std::slice::from_ref(&before));
+        assert_eq!((delta.new_count, delta.resolved.len()), (0, 0));
+        let mut after = before.clone();
+        after.started = 200;
+        let (delta, _, _) = compute_delta(&snapshot, &[after]);
+        assert_eq!((delta.new_count, delta.resolved.len()), (1, 1));
+    }
+
+    #[test]
     fn detects_new_and_closed_listening_ports_in_same_process() {
         let before = [listener(1, "TCP", 8080), listener(1, "TCP", 8081)];
         let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
@@ -692,6 +719,17 @@ mod tests {
                 "proc3.exe (PID 3) to [2001:db8::1]:443",
             ]
         );
+    }
+
+    #[test]
+    fn processes_without_sockets_are_listed_if_flagged() {
+        let mut p = record(1, "-", 0);
+        assert!(is_notable(&p));
+        p.protocol = std::sync::Arc::from("-");
+        assert!(!is_notable(&p));
+        p.hunt_flags = vec!["flag".to_string()];
+        assert!(is_notable(&p));
+        assert_eq!(count_processes(&[p.clone(), p, record(2, "-", 0)]), 2);
     }
 
     #[test]

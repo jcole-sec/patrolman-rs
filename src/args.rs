@@ -34,6 +34,10 @@ pub struct Args {
     #[arg(short = 'd', long, default_value_t = false)]
     pub display: bool,
 
+    /// List all processes, not only those with network connections or anomalies
+    #[arg(short = 'a', long, default_value_t = false)]
+    pub all: bool,
+
     /// Filter results to public IP addresses only
     #[arg(short = 'p', long, default_value_t = false)]
     pub public: bool,

@@ -21,6 +21,10 @@ pub struct ProcessData {
     pub cmdline: String,
     pub phash: String,
 
+    // When the process started, in seconds. Only for telling apart processes with the same ID.
+    #[serde(skip)]
+    pub started: u64,
+
     // Network information - using Arc<str> for common values
     pub lip: String,
     pub lport: u16,
@@ -29,6 +33,8 @@ pub struct ProcessData {
     #[serde(serialize_with = "serialize_arc_str")]
     #[serde(deserialize_with = "deserialize_arc_str")]
     pub protocol: Arc<str>,
+    /// State of a TCP socket with the names of netstat, such as ESTABLISHED
+    pub state: String,
     #[serde(serialize_with = "serialize_arc_str")]
     #[serde(deserialize_with = "deserialize_arc_str")]
     pub lip_type: Arc<str>,
@@ -65,6 +71,11 @@ pub struct ProcessData {
 }
 
 impl ProcessData {
+    /// Whether the record has a socket. A process without any has one record without a socket.
+    pub fn has_socket(&self) -> bool {
+        self.protocol.as_ref() != BLANK
+    }
+
     /// Whether the record is a connection to another address. Listening ports and UDP sockets
     /// have none.
     pub fn has_remote(&self) -> bool {
@@ -73,7 +84,9 @@ impl ProcessData {
 
     /// The remote address and port, such as `192.0.2.1:443` or `[2001:db8::1]:443`
     pub fn remote_label(&self) -> String {
-        if self.rip.contains(':') {
+        if !self.has_socket() {
+            BLANK.to_string()
+        } else if self.rip.contains(':') {
             format!("[{}]:{}", self.rip, self.rport)
         } else {
             format!("{}:{}", self.rip, self.rport)
@@ -108,11 +121,13 @@ impl Default for ProcessData {
             puser: BLANK.to_string(),
             cmdline: BLANK.to_string(),
             phash: BLANK.to_string(),
+            started: 0,
             lip: BLANK.to_string(),
             lport: 0,
             rip: BLANK.to_string(),
             rport: 0,
             protocol: INTERNED_TCP.clone(),
+            state: BLANK.to_string(),
             lip_type: INTERNED_BLANK.clone(),
             rip_type: INTERNED_BLANK.clone(),
             hunt_flags: Vec::new(),

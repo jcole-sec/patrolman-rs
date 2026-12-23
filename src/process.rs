@@ -7,9 +7,11 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sysinfo::System;
+use sysinfo::{Pid, System};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR,
+};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -18,10 +20,11 @@ use windows::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::System::ProcessStatus::K32GetProcessImageFileNameW;
 use windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-use crate::types::{ProcessData, BLANK, INTERNED_TCP, INTERNED_UDP};
+use crate::types::{ProcessData, BLANK, INTERNED_BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
 ///
@@ -128,6 +131,7 @@ pub fn calculate_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
 struct Socket {
     pid: u32,
     protocol: Arc<str>,
+    state: &'static str,
     lip: IpAddr,
     lport: u16,
     rip: IpAddr,
@@ -140,6 +144,7 @@ impl Socket {
     fn new(
         pid: u32,
         protocol: &Arc<str>,
+        state: &'static str,
         (lip, lport): (IpAddr, u32),
         (rip, rport): (IpAddr, u32),
     ) -> Self {
@@ -148,6 +153,7 @@ impl Socket {
         Self {
             pid,
             protocol: protocol.clone(),
+            state,
             // An IPv6 socket can have IPv4 connections, with addresses such as ::ffff:192.0.2.1
             lip: lip.to_canonical(),
             lport: port(lport),
@@ -155,6 +161,25 @@ impl Socket {
             rport: if rip.is_unspecified() { 0 } else { port(rport) },
             interfaces: (0, 0),
         }
+    }
+}
+
+/// The name that netstat uses for the state of a TCP socket
+fn state_name(state: u32) -> &'static str {
+    match state {
+        1 => "CLOSED",
+        2 => "LISTENING",
+        3 => "SYN_SENT",
+        4 => "SYN_RECEIVED",
+        5 => "ESTABLISHED",
+        6 => "FIN_WAIT_1",
+        7 => "FIN_WAIT_2",
+        8 => "CLOSE_WAIT",
+        9 => "CLOSING",
+        10 => "LAST_ACK",
+        11 => "TIME_WAIT",
+        12 => "DELETE_TCB",
+        _ => BLANK,
     }
 }
 
@@ -224,7 +249,13 @@ fn get_sockets() -> Result<Vec<Socket>> {
     sockets.extend(rows.iter().map(|row| {
         let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
         let remote = (ipv4(row.dwRemoteAddr), row.dwRemotePort);
-        Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+        Socket::new(
+            row.dwOwningPid,
+            &INTERNED_TCP,
+            state_name(row.dwState),
+            local,
+            remote,
+        )
     }));
     let rows = read_table::<MIB_TCP6ROW_OWNER_PID>(tcp(AF_INET6)).context("TCP connections")?;
     sockets.extend(rows.iter().map(|row| {
@@ -232,21 +263,27 @@ fn get_sockets() -> Result<Vec<Socket>> {
         let remote = (IpAddr::from(row.ucRemoteAddr), row.dwRemotePort);
         Socket {
             interfaces: (row.dwLocalScopeId, row.dwRemoteScopeId),
-            ..Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+            ..Socket::new(
+                row.dwOwningPid,
+                &INTERNED_TCP,
+                state_name(row.dwState),
+                local,
+                remote,
+            )
         }
     }));
     // Windows does not know the remote address of UDP sockets
     let rows = read_table::<MIB_UDPROW_OWNER_PID>(udp(AF_INET)).context("UDP sockets")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
-        Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none4)
+        Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none4)
     }));
     let rows = read_table::<MIB_UDP6ROW_OWNER_PID>(udp(AF_INET6)).context("UDP sockets")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
         Socket {
             interfaces: (row.dwLocalScopeId, 0),
-            ..Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none6)
+            ..Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none6)
         }
     }));
     Ok(sockets)
@@ -260,8 +297,28 @@ fn distinct(mut sockets: Vec<Socket>) -> Vec<Socket> {
     sockets
 }
 
-/// Get the process name from PID using Windows API
-fn get_process_name_by_pid(pid: u32) -> String {
+/// Whether a process that started at `start` cannot be the parent of one that started at `child`.
+/// The times are in seconds, and 0 if they could not be read.
+fn is_reused_id(start: u64, child: u64) -> bool {
+    child != 0 && start > child
+}
+
+/// When a process started, in seconds since 1970, or 0 if it cannot be read
+fn get_start_time(process: HANDLE) -> u64 {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    match unsafe { GetProcessTimes(process, created, exited, kernel, user) } {
+        // Windows counts in units of 100 nanoseconds since 1601
+        Ok(()) => ((u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+            / 10_000_000)
+            .saturating_sub(11_644_473_600),
+        Err(_) => 0,
+    }
+}
+
+/// Get the name of the parent of a process that started at `child_start`, using the Windows API.
+/// It is unknown if Windows has given the ID of the parent to a newer process.
+fn get_parent_name(pid: u32, child_start: u64) -> String {
     if pid == 0 {
         return BLANK.to_string();
     }
@@ -271,6 +328,11 @@ fn get_process_name_by_pid(pid: u32) -> String {
             Ok(h) => h,
             Err(_) => return BLANK.to_string(),
         };
+
+        if is_reused_id(get_start_time(handle), child_start) {
+            let _ = CloseHandle(handle);
+            return BLANK.to_string();
+        }
 
         let mut buffer = vec![0u16; 1024];
         let result = K32GetProcessImageFileNameW(handle, &mut buffer);
@@ -413,7 +475,7 @@ fn get_process_user(pid: u32) -> String {
     }
 }
 
-/// Get process list with network connections
+/// Get all processes, with one record for each socket and one for each process without sockets
 pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData>> {
     let mut system = System::new_all();
     system.refresh_all();
@@ -422,11 +484,6 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
 
     // Pre-allocate with capacity for better performance
     let mut process_list = Vec::with_capacity(process_count * 5); // Multiple entries per process for each connection
-    let mut pid_to_name: HashMap<u32, String> = HashMap::with_capacity(process_count);
-
-    for (pid, process) in system.processes() {
-        pid_to_name.insert(pid.as_u32(), process.name().to_string_lossy().to_string());
-    }
 
     let mut sockets: HashMap<u32, Vec<Socket>> = HashMap::new();
     for socket in distinct(get_sockets().context("Could not read the network connections")?) {
@@ -470,11 +527,14 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let mut ppid_name = get_process_name_by_pid(parent_pid);
+        let mut ppid_name = get_parent_name(parent_pid, process.start_time());
         if ppid_name == BLANK {
             // Protected processes cannot be opened, but the process list has their names
-            if let Some(name) = pid_to_name.get(&parent_pid) {
-                ppid_name = name.clone();
+            if let Some(parent) = system
+                .process(Pid::from_u32(parent_pid))
+                .filter(|parent| !is_reused_id(parent.start_time(), process.start_time()))
+            {
+                ppid_name = parent.name().to_string_lossy().to_string();
             }
         }
 
@@ -488,18 +548,27 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             BLANK.to_string()
         };
 
-        for socket in sockets.get(&pid_u32).into_iter().flatten() {
+        let record = ProcessData {
+            pid: pid_u32,
+            pname,
+            ppid: parent_pid,
+            ppid_name,
+            ppath,
+            puser,
+            cmdline,
+            phash,
+            started: process.start_time(),
+            protocol: INTERNED_BLANK.clone(),
+            ..Default::default()
+        };
+        let Some(sockets) = sockets.get(&pid_u32) else {
+            process_list.push(record);
+            continue;
+        };
+        for socket in sockets {
             let lip = address_label(socket.lip, socket.interfaces.0);
             let rip = address_label(socket.rip, socket.interfaces.1);
             process_list.push(ProcessData {
-                pid: pid_u32,
-                pname: pname.clone(),
-                ppid: parent_pid,
-                ppid_name: ppid_name.clone(),
-                ppath: ppath.clone(),
-                puser: puser.clone(),
-                cmdline: cmdline.clone(),
-                phash: phash.clone(),
                 lip_type: Arc::from(get_ip_type(&lip)),
                 rip_type: Arc::from(get_ip_type(&rip)),
                 lip,
@@ -507,7 +576,8 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
                 rip,
                 rport: socket.rport,
                 protocol: socket.protocol.clone(),
-                ..Default::default()
+                state: socket.state.to_string(),
+                ..record.clone()
             });
         }
     }
@@ -538,6 +608,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "1.2.3.4".to_string(),
             rport: 80,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -556,6 +627,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "5.6.7.8".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -574,6 +646,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "9.10.11.12".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -655,15 +728,28 @@ mod tests {
             let none = if ip.is_ipv4() { "0.0.0.0" } else { "::" };
 
             let sockets = get_sockets().unwrap();
-            for (protocol, lport, rip, rport) in [
-                ("TCP", server.port(), none, 0),
-                ("TCP", client_port, &ip.to_string(), server.port()),
-                ("TCP", server.port(), &ip.to_string(), client_port),
-                ("UDP", udp_port, none, 0),
+            for (protocol, state, lport, rip, rport) in [
+                ("TCP", "LISTENING", server.port(), none, 0),
+                (
+                    "TCP",
+                    "ESTABLISHED",
+                    client_port,
+                    &ip.to_string(),
+                    server.port(),
+                ),
+                (
+                    "TCP",
+                    "ESTABLISHED",
+                    server.port(),
+                    &ip.to_string(),
+                    client_port,
+                ),
+                ("UDP", "-", udp_port, none, 0),
             ] {
                 let expected = Socket {
                     pid,
                     protocol: Arc::from(protocol),
+                    state,
                     lip: ip,
                     lport,
                     rip: rip.parse().unwrap(),
@@ -679,7 +765,7 @@ mod tests {
     fn repeated_sockets_are_listed_once() {
         let socket = |pid, port: u32| {
             let local = ("0.0.0.0".parse().unwrap(), port);
-            Socket::new(pid, &INTERNED_UDP, local, local)
+            Socket::new(pid, &INTERNED_UDP, BLANK, local, local)
         };
         let sockets = vec![
             socket(1, 5),
@@ -695,9 +781,53 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_cannot_start_after_its_child() {
+        assert!(is_reused_id(101, 100));
+        assert!(!is_reused_id(100, 100));
+        assert!(!is_reused_id(99, 100));
+        assert!(!is_reused_id(0, 100));
+        assert!(!is_reused_id(100, 0));
+    }
+
+    #[test]
+    fn names_of_newer_processes_are_not_used_for_parents() {
+        let own = std::process::id();
+        let mut system = System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let started = system.process(Pid::from_u32(own)).unwrap().start_time();
+        assert_eq!(
+            unsafe { get_start_time(windows::Win32::System::Threading::GetCurrentProcess()) },
+            started
+        );
+        assert_ne!(get_parent_name(own, started), BLANK);
+        assert_ne!(get_parent_name(own, 0), BLANK);
+        assert_eq!(get_parent_name(own, started - 1), BLANK);
+    }
+
+    #[tokio::test]
+    async fn processes_without_sockets_have_one_record() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let list = get_process_list(false).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        let list = list.unwrap();
+        let records: Vec<_> = list.iter().filter(|p| p.pid == child.id()).collect();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].has_socket());
+        assert_eq!(records[0].pname.to_lowercase(), "ping.exe");
+        assert_eq!(records[0].ppid, std::process::id());
+        assert_ne!(records[0].ppid_name, "-");
+        assert_eq!(records[0].remote_label(), "-");
+    }
+
+    #[test]
     fn ipv4_connections_of_ipv6_sockets_are_shown_as_ipv4() {
         let mapped = ("::ffff:192.0.2.1".parse().unwrap(), 443u32.to_be() >> 16);
-        let socket = Socket::new(1, &INTERNED_TCP, mapped, mapped);
+        let socket = Socket::new(1, &INTERNED_TCP, "ESTABLISHED", mapped, mapped);
         assert_eq!(socket.rip.to_string(), "192.0.2.1");
         assert_eq!(socket.rport, 443);
     }
