@@ -8,9 +8,13 @@ use clap::Parser;
     long_about = None
 )]
 pub struct Args {
-    /// Enable JSON output (default: true)
-    #[arg(long, default_value_t = true)]
+    /// Write a JSON file (this is the default)
+    #[arg(long, default_value_t = false)]
     pub json: bool,
+
+    /// Do not write a JSON file
+    #[arg(long, default_value_t = false, overrides_with = "json")]
+    pub no_json: bool,
 
     /// Enable TSV (tab-separated) output
     #[arg(long, default_value_t = false)]
@@ -59,6 +63,19 @@ impl Args {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn json_is_written_unless_turned_off() {
+        for (options, expected) in [
+            (vec![], true),
+            (vec!["--json"], true),
+            (vec!["--no-json"], false),
+            (vec!["--json", "--no-json"], false),
+        ] {
+            let args = Args::parse_from([&["patrolman"], options.as_slice()].concat());
+            assert_eq!(!args.no_json, expected, "{options:?}");
+        }
+    }
 
     #[test]
     fn reported_version_matches_cargo_toml() {
