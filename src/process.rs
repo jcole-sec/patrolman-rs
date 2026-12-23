@@ -258,6 +258,9 @@ fn get_process_name_by_pid(pid: u32) -> String {
     }
 }
 
+/// The security identifier of the local system account, the same on every computer
+const SYSTEM_SID: &str = "S-1-5-18";
+
 /// Get the user associated with a process using Windows API
 fn get_process_user(pid: u32) -> String {
     if pid == 0 {
@@ -317,6 +320,13 @@ fn get_process_user(pid: u32) -> String {
         if ConvertSidToStringSidW(sid, &mut sid_string).is_ok() {
             let sid_str = sid_string.to_string().unwrap_or_else(|_| BLANK.to_string());
 
+            // Windows translates the name of this account, but the checks compare the English one
+            if sid_str == SYSTEM_SID {
+                let _ = CloseHandle(token_handle);
+                let _ = CloseHandle(process_handle);
+                return "NT AUTHORITY\\SYSTEM".to_string();
+            }
+
             // Try to resolve SID to account name
             use windows::Win32::Security::LookupAccountSidW;
             let mut name_size = 0u32;
@@ -348,8 +358,9 @@ fn get_process_user(pid: u32) -> String {
                 )
                 .is_ok()
                 {
-                    let domain_str = String::from_utf16_lossy(&domain[..domain_size as usize - 1]);
-                    let name_str = String::from_utf16_lossy(&name[..name_size as usize - 1]);
+                    // On success the sizes no longer count the terminating null character
+                    let domain_str = String::from_utf16_lossy(&domain[..domain_size as usize]);
+                    let name_str = String::from_utf16_lossy(&name[..name_size as usize]);
 
                     let _ = CloseHandle(token_handle);
                     let _ = CloseHandle(process_handle);
@@ -425,7 +436,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let ppid_name = get_process_name_by_pid(parent_pid);
+        let mut ppid_name = get_process_name_by_pid(parent_pid);
+        if ppid_name == BLANK {
+            // Protected processes cannot be opened, but the process list has their names
+            if let Some(name) = pid_to_name.get(&parent_pid) {
+                ppid_name = name.clone();
+            }
+        }
 
         // Lookup hash from pre-computed cache (parallel hashing)
         let phash = if ppath != BLANK && !ppath.is_empty() {
@@ -594,6 +611,20 @@ mod tests {
         ] {
             assert_eq!(get_ip_type(ip), expected, "{ip}");
         }
+    }
+
+    #[test]
+    fn account_name_is_complete() {
+        let user = get_process_user(std::process::id());
+        let (domain, name) = user.split_once('\\').expect("domain and name");
+        assert_eq!(
+            name.to_lowercase(),
+            std::env::var("USERNAME").unwrap().to_lowercase()
+        );
+        assert_eq!(
+            domain.to_lowercase(),
+            std::env::var("USERDOMAIN").unwrap().to_lowercase()
+        );
     }
 
     #[test]
