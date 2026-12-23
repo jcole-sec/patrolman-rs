@@ -53,6 +53,8 @@ pub fn get_ip_type(ip: &str) -> String {
                 } else if first == 100 && (64..128).contains(&second) {
                     // Used between a provider and its customers, not on the internet
                     "SHARED".to_string()
+                } else if is_reserved_ipv4(&ipv4) {
+                    "RESERVED".to_string()
                 } else {
                     "PUBLIC".to_string()
                 }
@@ -77,6 +79,21 @@ pub fn get_ip_type(ip: &str) -> String {
         }
     } else {
         BLANK.to_string()
+    }
+}
+
+/// Whether an IPv4 address is set aside, such as for documentation, tests or future use.
+/// See https://www.iana.org/assignments/iana-ipv4-special-registry
+fn is_reserved_ipv4(ip: &Ipv4Addr) -> bool {
+    match ip.octets() {
+        // Two addresses of this protocol range are on the internet: PCP and TURN anycast
+        [192, 0, 0, last] => last != 9 && last != 10,
+        [0 | 240..=255, ..]
+        | [192, 0, 2, _]
+        | [198, 18 | 19, ..]
+        | [198, 51, 100, _]
+        | [203, 0, 113, _] => true,
+        _ => false,
     }
 }
 
@@ -753,6 +770,31 @@ mod tests {
             ("255.255.255.255", "BROADCAST"),
             ("100.64.0.0", "SHARED"),
             ("100.127.255.255", "SHARED"),
+            ("0.0.0.1", "RESERVED"),
+            ("0.255.255.255", "RESERVED"),
+            ("1.0.0.0", "PUBLIC"),
+            ("192.0.0.8", "RESERVED"),
+            ("192.0.0.9", "PUBLIC"),
+            ("192.0.0.10", "PUBLIC"),
+            ("192.0.0.11", "RESERVED"),
+            ("192.0.1.255", "PUBLIC"),
+            ("192.0.2.1", "RESERVED"),
+            ("192.0.3.0", "PUBLIC"),
+            ("198.17.255.255", "PUBLIC"),
+            ("198.18.0.0", "RESERVED"),
+            ("198.19.255.255", "RESERVED"),
+            ("198.20.0.0", "PUBLIC"),
+            ("198.51.99.255", "PUBLIC"),
+            ("198.51.100.1", "RESERVED"),
+            ("198.51.101.0", "PUBLIC"),
+            ("203.0.112.255", "PUBLIC"),
+            ("203.0.113.1", "RESERVED"),
+            ("203.0.114.0", "PUBLIC"),
+            ("223.255.255.255", "PUBLIC"),
+            ("240.0.0.0", "RESERVED"),
+            ("255.255.255.254", "RESERVED"),
+            ("::ffff:198.51.100.1", "RESERVED"),
+            ("64:ff9b::c000:201", "RESERVED"),
             ("-", "-"),
             ("", "-"),
             ("no address", "-"),
