@@ -243,6 +243,9 @@ Run as administrator (required for additional data, such as user enumeration for
 # Export to TSV format
 .\patrolman.exe --tsv
 
+# Write the files to another folder than the current one
+.\patrolman.exe --tsv --output-dir C:\Logs\patrolman
+
 # List all processes, also those without network connections or anomalies
 .\patrolman.exe --all --display
 
@@ -281,6 +284,7 @@ Options:
       --json       Write a JSON file (this is the default)
       --no-json    Do not write a JSON file
       --tsv        Enable TSV (tab-separated) output
+      --output-dir Write the JSON and TSV files to this folder, which is created if needed
   -d, --display    Enable console display output
   -a, --all        List all processes, not only those with network connections or anomalies
   -p, --public     Filter results to public IP addresses only
