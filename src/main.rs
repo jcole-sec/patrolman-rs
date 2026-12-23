@@ -6,11 +6,10 @@ mod huntevil;
 mod process;
 mod types;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Local;
 use colored::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -321,13 +320,13 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
     let mut exports = Vec::new();
 
     if !args.no_json {
-        let json_path = PathBuf::from(format!("{}.json", base_filename));
+        let json_path = args.output_dir.join(format!("{}.json", base_filename));
         write_json_output(&final_list, &json_path)?;
         exports.push(("JSON", json_path.display().to_string(), final_list.len()));
     }
 
     if args.tsv {
-        let tsv_path = PathBuf::from(format!("{}.tsv", base_filename));
+        let tsv_path = args.output_dir.join(format!("{}.tsv", base_filename));
         write_tsv_output(&final_list, &tsv_path)?;
         exports.push(("TSV", tsv_path.display().to_string(), final_list.len()));
     }
@@ -387,6 +386,13 @@ async fn main() -> Result<()> {
         if strict_secret_hygiene {
             bail!("Strict secret hygiene check failed due to repo-local API key in patrolman.conf");
         }
+    }
+
+    // Checked before the scan, so that its results are not lost
+    if !args.no_json || args.tsv {
+        std::fs::create_dir_all(&args.output_dir).with_context(|| {
+            format!("Could not create the folder {}", args.output_dir.display())
+        })?;
     }
 
     // Display banner
@@ -667,7 +673,7 @@ mod tests {
     /// Source, documentation and workflows stay plain ASCII: no emoji or typographic symbols
     #[test]
     fn repository_text_files_are_plain_ascii() {
-        fn collect(path: &std::path::Path, files: &mut Vec<PathBuf>) {
+        fn collect(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             if path.is_dir() {
                 for entry in std::fs::read_dir(path).unwrap() {
                     collect(&entry.unwrap().path(), files);
