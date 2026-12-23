@@ -7,9 +7,11 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sysinfo::System;
+use sysinfo::{Pid, System};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR,
+};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
@@ -18,7 +20,8 @@ use windows::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::System::ProcessStatus::K32GetProcessImageFileNameW;
 use windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 use crate::types::{ProcessData, BLANK, INTERNED_BLANK, INTERNED_TCP, INTERNED_UDP};
@@ -266,8 +269,22 @@ fn is_reused_id(start: u64, child: u64) -> bool {
     child != 0 && start > child
 }
 
-/// Get the process name from PID using Windows API
-fn get_process_name_by_pid(pid: u32) -> String {
+/// When a process started, in seconds since 1970, or 0 if it cannot be read
+fn get_start_time(process: HANDLE) -> u64 {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    match unsafe { GetProcessTimes(process, created, exited, kernel, user) } {
+        // Windows counts in units of 100 nanoseconds since 1601
+        Ok(()) => ((u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+            / 10_000_000)
+            .saturating_sub(11_644_473_600),
+        Err(_) => 0,
+    }
+}
+
+/// Get the name of the parent of a process that started at `child_start`, using the Windows API.
+/// It is unknown if Windows has given the ID of the parent to a newer process.
+fn get_parent_name(pid: u32, child_start: u64) -> String {
     if pid == 0 {
         return BLANK.to_string();
     }
@@ -277,6 +294,11 @@ fn get_process_name_by_pid(pid: u32) -> String {
             Ok(h) => h,
             Err(_) => return BLANK.to_string(),
         };
+
+        if is_reused_id(get_start_time(handle), child_start) {
+            let _ = CloseHandle(handle);
+            return BLANK.to_string();
+        }
 
         let mut buffer = vec![0u16; 1024];
         let result = K32GetProcessImageFileNameW(handle, &mut buffer);
@@ -428,11 +450,6 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
 
     // Pre-allocate with capacity for better performance
     let mut process_list = Vec::with_capacity(process_count * 5); // Multiple entries per process for each connection
-    let mut pid_to_name: HashMap<u32, String> = HashMap::with_capacity(process_count);
-
-    for (pid, process) in system.processes() {
-        pid_to_name.insert(pid.as_u32(), process.name().to_string_lossy().to_string());
-    }
 
     let mut sockets: HashMap<u32, Vec<Socket>> = HashMap::new();
     for socket in distinct(get_sockets().context("Could not read the network connections")?) {
@@ -475,21 +492,15 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
 
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
-        // Windows gives the ID of a parent that has exited to new processes
-        let parent = process.parent().and_then(|pid| system.process(pid));
-        let parent_exited =
-            parent.is_some_and(|parent| is_reused_id(parent.start_time(), process.start_time()));
-
         // Use Windows API for accurate parent process name
-        let mut ppid_name = if parent_exited {
-            BLANK.to_string()
-        } else {
-            get_process_name_by_pid(parent_pid)
-        };
-        if ppid_name == BLANK && !parent_exited {
+        let mut ppid_name = get_parent_name(parent_pid, process.start_time());
+        if ppid_name == BLANK {
             // Protected processes cannot be opened, but the process list has their names
-            if let Some(name) = pid_to_name.get(&parent_pid) {
-                ppid_name = name.clone();
+            if let Some(parent) = system
+                .process(Pid::from_u32(parent_pid))
+                .filter(|parent| !is_reused_id(parent.start_time(), process.start_time()))
+            {
+                ppid_name = parent.name().to_string_lossy().to_string();
             }
         }
 
@@ -725,6 +736,21 @@ mod tests {
         assert!(!is_reused_id(99, 100));
         assert!(!is_reused_id(0, 100));
         assert!(!is_reused_id(100, 0));
+    }
+
+    #[test]
+    fn names_of_newer_processes_are_not_used_for_parents() {
+        let own = std::process::id();
+        let mut system = System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let started = system.process(Pid::from_u32(own)).unwrap().start_time();
+        assert_eq!(
+            unsafe { get_start_time(windows::Win32::System::Threading::GetCurrentProcess()) },
+            started
+        );
+        assert_ne!(get_parent_name(own, started), BLANK);
+        assert_ne!(get_parent_name(own, 0), BLANK);
+        assert_eq!(get_parent_name(own, started - 1), BLANK);
     }
 
     #[tokio::test]
