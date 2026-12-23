@@ -413,7 +413,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let ppid_name = get_process_name_by_pid(parent_pid);
+        let mut ppid_name = get_process_name_by_pid(parent_pid);
+        if ppid_name == BLANK {
+            // Protected processes cannot be opened, but the process list has their names
+            if let Some(name) = pid_to_name.get(&parent_pid) {
+                ppid_name = name.clone();
+            }
+        }
 
         // Lookup hash from pre-computed cache (parallel hashing)
         let phash = if ppath != BLANK && !ppath.is_empty() {
