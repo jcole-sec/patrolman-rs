@@ -276,7 +276,10 @@ pub fn display_summary(
     // Metrics row 3 - Threat intelligence
     let mb_str = format!("{}", mb_hits);
     print_summary_row(
-        &format!("☠️  Threat Hits: {}    🦠 MalwareBazaar: {}", threat_count, mb_str),
+        &format!(
+            "☠️  Threat Hits: {}    🦠 MalwareBazaar: {}",
+            threat_count, mb_str
+        ),
         summary_width,
     );
 
@@ -284,7 +287,10 @@ pub fn display_summary(
     let dedup_str = format!("{} API calls saved", dedup_savings);
     let ip_str = format!("{} unique", unique_ips);
     print_summary_row(
-        &format!("⚡ Dedup Savings: {}    🔍 IP Lookups: {}", dedup_str, ip_str),
+        &format!(
+            "⚡ Dedup Savings: {}    🔍 IP Lookups: {}",
+            dedup_str, ip_str
+        ),
         summary_width,
     );
 
@@ -447,7 +453,9 @@ fn build_results_table(
 
     if compact {
         let mut header = vec![
-            Cell::new("PID").fg(Color::Cyan).add_attribute(Attribute::Bold),
+            Cell::new("PID")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold),
             Cell::new("Process")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
@@ -497,7 +505,9 @@ fn build_results_table(
         }
     } else {
         let mut header = vec![
-            Cell::new("PID").fg(Color::Cyan).add_attribute(Attribute::Bold),
+            Cell::new("PID")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold),
             Cell::new("Process")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
@@ -572,7 +582,11 @@ pub fn display_results(
     if process_list.len() > 10 {
         println!(
             "{}",
-            format!("[i] Showing all records (top {} shown separately above)", 10).bright_black()
+            format!(
+                "[i] Showing all records (top {} shown separately above)",
+                10
+            )
+            .bright_black()
         );
     }
 
@@ -691,13 +705,12 @@ mod tests {
             println!("{with}");
             let columns = |t: &Table| t.row(0).map(|r| r.cell_iter().count());
 
-            assert_eq!(
-                with.header().map(|h| h.cell_iter().count()),
-                columns(&with)
-            );
+            assert_eq!(with.header().map(|h| h.cell_iter().count()), columns(&with));
             assert_eq!(columns(&with), columns(&without).map(|n| n + 1));
             assert_eq!(
-                with.row(0).and_then(|r| r.cell_iter().nth(2)).map(Cell::content),
+                with.row(0)
+                    .and_then(|r| r.cell_iter().nth(2))
+                    .map(Cell::content),
                 Some("user changed".to_string())
             );
         }
