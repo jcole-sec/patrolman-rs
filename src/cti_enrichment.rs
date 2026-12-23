@@ -472,7 +472,7 @@ mod tests {
     use std::sync::Arc;
 
     const HASH: &str = "01b28477d034ad53c65c600e1cbe705efbaf34d512636afef3f20f288e003075";
-    const IP: &str = "203.0.113.25";
+    const IP: &str = "9.9.9.25";
 
     const NO_RETRIES: Retries = Retries {
         max: 0,
@@ -573,9 +573,9 @@ mod tests {
     #[tokio::test]
     async fn results_are_added_to_the_record() {
         let (p, problems) = enrich(
-            serve(200, r#"{"query_status": "ok", "data": [{"ioc": "203.0.113.25:443", "confidence_level": 75, "threat_type": "botnet_cc", "malware_printable": "QakBot"}]}"#),
+            serve(200, r#"{"query_status": "ok", "data": [{"ioc": "9.9.9.25:443", "confidence_level": 75, "threat_type": "botnet_cc", "malware_printable": "QakBot"}]}"#),
             serve(200, r#"{"query_status": "ok", "data": [{"signature": "Quakbot", "file_type": "exe", "tags": ["a", "b"]}]}"#),
-            serve(200, r#"{"data": {"records": [[{"key": "inetnum", "value": "203.0.113.0/24"}, {"key": "netname", "value": "EXAMPLE"}], [{"key": "country", "value": "US"}]]}}"#),
+            serve(200, r#"{"data": {"records": [[{"key": "inetnum", "value": "9.9.9.0/24"}, {"key": "netname", "value": "EXAMPLE"}], [{"key": "country", "value": "US"}]]}}"#),
         )
         .await;
         assert_eq!(problems, Vec::<String>::new());
@@ -595,7 +595,7 @@ mod tests {
         );
         assert_eq!(
             [&p.rip_cidr, &p.rip_netname, &p.rip_country],
-            ["203.0.113.0/24", "EXAMPLE", "US"]
+            ["9.9.9.0/24", "EXAMPLE", "US"]
         );
     }
 
@@ -604,7 +604,7 @@ mod tests {
         let services = Services {
             threatfox_url: serve(
                 200,
-                r#"{"query_status": "ok", "data": [{"ioc": "203.0.113.25:443", "malware_printable": "QakBot"}]}"#,
+                r#"{"query_status": "ok", "data": [{"ioc": "9.9.9.25:443", "malware_printable": "QakBot"}]}"#,
             ),
             ripe_url: serve(
                 200,
@@ -613,12 +613,12 @@ mod tests {
             ..Services::new(Some("key".to_string())).unwrap()
         };
         let mut p = record_without_hash();
-        p.rip = "64:ff9b::cb00:7119".to_string();
+        p.rip = "64:ff9b::909:919".to_string();
         let (records, problems) = services
             .enrich(vec![p, record_without_hash()], Duration::ZERO, NO_RETRIES)
             .await;
         assert_eq!(problems, Vec::<String>::new());
-        assert_eq!(records[0].rip, "64:ff9b::cb00:7119");
+        assert_eq!(records[0].rip, "64:ff9b::909:919");
         for p in records {
             assert_eq!([&p.rip_cti_malware, &p.rip_country], ["QakBot", "US"]);
         }
@@ -691,7 +691,7 @@ mod tests {
             ..Services::new(None).unwrap()
         };
         let retries = Retries { max, ..NO_RETRIES };
-        let ips: Vec<String> = (0..ips).map(|n| format!("203.0.113.{n}")).collect();
+        let ips: Vec<String> = (0..ips).map(|n| format!("9.9.9.{n}")).collect();
         Lookups::run("RIPE", &ips, Duration::ZERO, retries, |ip, retries| {
             services.ripe(ip, retries)
         })
@@ -777,10 +777,10 @@ mod tests {
     async fn best_entry_about_the_ip_is_used() {
         let nothing = r#"{"query_status": "no_result"}"#;
         let answer = r#"{"query_status": "ok", "data": [
-            {"ioc": "203.0.113.25:80", "confidence_level": 50, "malware_printable": "Low"},
-            {"ioc": "203.0.113.25:443", "confidence_level": 90, "malware_printable": "High"},
-            {"ioc": "203.0.113.25:8080", "malware_printable": "Unknown"},
-            {"ioc": "203.0.113.250:443", "confidence_level": 100, "malware_printable": "Other"}]}"#;
+            {"ioc": "9.9.9.25:80", "confidence_level": 50, "malware_printable": "Low"},
+            {"ioc": "9.9.9.25:443", "confidence_level": 90, "malware_printable": "High"},
+            {"ioc": "9.9.9.25:8080", "malware_printable": "Unknown"},
+            {"ioc": "9.9.9.250:443", "confidence_level": 100, "malware_printable": "Other"}]}"#;
         let ripe = serve(200, r#"{"data": {"records": []}}"#);
         let (p, _) = enrich(serve(200, answer), serve(200, nothing), ripe).await;
         assert_eq!([&p.rip_cti_confidence, &p.rip_cti_malware], ["90", "High"]);
@@ -796,23 +796,23 @@ mod tests {
             is_about_ip(&entry, ip)
         };
         for ioc in [
-            "203.0.113.2",
-            "203.0.113.2:443",
-            "http://203.0.113.2/a:b",
-            "https://203.0.113.2:8443/x?y#z",
+            "9.9.9.2",
+            "9.9.9.2:443",
+            "http://9.9.9.2/a:b",
+            "https://9.9.9.2:8443/x?y#z",
         ] {
-            assert!(about(ioc, "203.0.113.2"), "{ioc}");
+            assert!(about(ioc, "9.9.9.2"), "{ioc}");
         }
         for ioc in [
             "",
-            "203.0.113.25",
-            "203.0.113.25:443",
-            "1203.0.113.2",
-            "203.0.113.2.example.com",
-            "http://example.com/203.0.113.2",
+            "9.9.9.25",
+            "9.9.9.25:443",
+            "19.9.9.2",
+            "9.9.9.2.example.com",
+            "http://example.com/9.9.9.2",
             "example.com",
         ] {
-            assert!(!about(ioc, "203.0.113.2"), "{ioc}");
+            assert!(!about(ioc, "9.9.9.2"), "{ioc}");
         }
         for ioc in [
             "2001:db8::1",
@@ -822,7 +822,7 @@ mod tests {
             assert!(about(ioc, "2001:db8::1"), "{ioc}");
         }
         assert!(!about("[2001:db8::11]:443", "2001:db8::1"));
-        assert!(!is_about_ip(&ThreatFoxData::default(), "203.0.113.2"));
+        assert!(!is_about_ip(&ThreatFoxData::default(), "9.9.9.2"));
     }
 
     #[test]
