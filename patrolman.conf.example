@@ -20,11 +20,12 @@ threatfox_api_key=key_goes_here
 # api_request_delay: Seconds to wait between API requests (default: 0.1)
 api_request_delay=1.0
 
-# api_max_retries: Maximum number of retry attempts on failed requests (default: 3)
+# api_max_retries: How often a request is repeated if there was no connection or the service
+# was busy (HTTP 408, 429, 500, 502, 503 or 504), 0 to turn it off (default: 3)
 api_max_retries=3
 
 # api_retry_backoff: Exponential backoff multiplier for retries (default: 2.0)
-# Retry delays: 1s, 2s, 4s with backoff=2.0
+# Retry delays: 1s, 2s, 4s with backoff=2.0, at most 60s
 api_retry_backoff=2.0
 
 # Future API keys can be added here

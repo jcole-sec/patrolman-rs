@@ -76,6 +76,8 @@ The CTI enrichment function checks processes communicating with public remote IP
 
 Hash lookups are performed for all processes regardless of network activity.
 
+A lookup is repeated if there was no connection or the service was busy. `api_max_retries` and `api_retry_backoff` in `patrolman.conf` set how often and how fast. Once a service has failed for a whole group of lookups, the rest are tried only once.
+
 If lookups fail, for example because the API key is wrong or a service is busy, the program says which ones and why. The affected records show `?` in the Intel column and list the failed lookups in the `failed_lookups` field of the JSON output, so "nothing found" can be told apart from "not checked".
 
 ### Output Formats
