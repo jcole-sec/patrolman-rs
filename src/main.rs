@@ -4,6 +4,7 @@ mod cti_enrichment;
 mod display;
 mod huntevil;
 mod process;
+mod signature;
 mod types;
 
 use anyhow::{bail, Context, Result};

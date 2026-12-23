@@ -1,3 +1,4 @@
+use crate::signature::CHANGED;
 use crate::types::{ProcessData, BLANK};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -64,6 +65,9 @@ mod flags {
     // TaskHostW flags
     pub const TASKHOSTW_WRONG_PATH: &str = "TaskHostW should run from System32";
     pub const TASKHOSTW_WRONG_PARENT: &str = "TaskHostW parent should be svchost.exe";
+
+    // Signature
+    pub const FILE_CHANGED: &str = "The program file was changed after it was signed";
 
     // Unusual folders
     pub const IN_TEMP: &str = "Runs from a temporary folder";
@@ -201,6 +205,9 @@ fn check_process(pdata: &ProcessData) -> Vec<String> {
     };
     if let Some(flag) = check_command(&ctx.pname_lower, &pdata.cmdline.to_lowercase()) {
         push_flag(&mut flags, flag);
+    }
+    if pdata.signature == CHANGED {
+        push_flag(&mut flags, flags::FILE_CHANGED);
     }
     // Patrolman itself is often started from the download folder
     if pdata.pid != std::process::id() {
@@ -846,6 +853,21 @@ mod tests {
             cmdline: cmdline.to_string(),
             ..process(pname)
         })
+    }
+
+    #[test]
+    fn only_changed_files_are_flagged_for_their_signature() {
+        for signature in ["valid", "none", "changed", "not trusted", BLANK] {
+            let pdata = ProcessData {
+                signature: signature.to_string(),
+                ..process("a.exe")
+            };
+            let expected: &[&str] = match signature {
+                "changed" => &[flags::FILE_CHANGED],
+                _ => &[],
+            };
+            assert_eq!(check_process(&pdata), expected, "{signature}");
+        }
     }
 
     #[test]

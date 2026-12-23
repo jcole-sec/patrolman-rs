@@ -630,7 +630,7 @@ pub fn write_tsv_output<P: AsRef<Path>>(process_list: &[ProcessData], path: P) -
 
 /// The names and values of a record's columns. New columns go last, so that programs that read
 /// the file by position keep working.
-fn tsv_row(p: &ProcessData) -> [(&'static str, String); 31] {
+fn tsv_row(p: &ProcessData) -> [(&'static str, String); 32] {
     [
         ("pid", p.pid.to_string()),
         ("pname", p.pname.clone()),
@@ -663,6 +663,7 @@ fn tsv_row(p: &ProcessData) -> [(&'static str, String); 31] {
         ("hash_mb_file_type", p.hash_mb_file_type.clone()),
         ("failed_lookups", p.failed_lookups.join("|")),
         ("state", p.state.clone()),
+        ("signature", p.signature.clone()),
     ]
 }
 

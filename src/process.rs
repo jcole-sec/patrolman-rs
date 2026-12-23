@@ -24,6 +24,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use crate::signature::check_signature;
 use crate::types::{ProcessData, BLANK, INTERNED_BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
@@ -540,10 +541,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         .filter_map(|p| p.exe().map(|e| e.to_path_buf()))
         .collect();
 
-    // Parallel file hashing using rayon (I/O-bound, benefits from parallelism)
-    let hash_cache: HashMap<PathBuf, String> = unique_paths
+    // Hash the files and check their signatures in parallel
+    let file_cache: HashMap<PathBuf, (Option<String>, &str)> = unique_paths
         .into_par_iter()
-        .filter_map(|path| calculate_sha256(&path).ok().map(|hash| (path, hash)))
+        .map(|path| {
+            let details = (calculate_sha256(&path).ok(), check_signature(&path));
+            (path, details)
+        })
         .collect();
 
     for (pid, process) in system.processes() {
@@ -585,15 +589,10 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             }
         }
 
-        // Lookup hash from pre-computed cache (parallel hashing)
-        let phash = if ppath != BLANK && !ppath.is_empty() {
-            hash_cache
-                .get(Path::new(&ppath))
-                .cloned()
-                .unwrap_or_else(|| BLANK.to_string())
-        } else {
-            BLANK.to_string()
-        };
+        let (phash, signature) = file_cache
+            .get(Path::new(&ppath))
+            .cloned()
+            .unwrap_or((None, BLANK));
 
         let record = ProcessData {
             pid: pid_u32,
@@ -603,7 +602,8 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             ppath,
             puser,
             cmdline,
-            phash,
+            phash: phash.unwrap_or_else(|| BLANK.to_string()),
+            signature: signature.to_string(),
             started,
             protocol: INTERNED_BLANK.clone(),
             ..Default::default()

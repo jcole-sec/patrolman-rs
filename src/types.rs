@@ -20,6 +20,8 @@ pub struct ProcessData {
     pub puser: String,
     pub cmdline: String,
     pub phash: String,
+    /// Whether the program file has a digital signature: valid, none, changed or not trusted
+    pub signature: String,
 
     // When the process started, as exactly as known. Only for telling apart processes with the same ID.
     #[serde(skip)]
@@ -121,6 +123,7 @@ impl Default for ProcessData {
             puser: BLANK.to_string(),
             cmdline: BLANK.to_string(),
             phash: BLANK.to_string(),
+            signature: BLANK.to_string(),
             started: 0,
             lip: BLANK.to_string(),
             lport: 0,
