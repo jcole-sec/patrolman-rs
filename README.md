@@ -66,6 +66,8 @@ The Hunt Evil function leverages the detection logic outlined in the [SANS DFIR 
 
 Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.). The program must be directly in the expected folder of this Windows installation: a copy in `C:\Users\Public\System32` or in a folder below the real `System32` is flagged.
 
+Names that are easily mistaken for a Windows program are flagged too, such as `scvhost.exe`, `svch0st.exe` or `lsasss.exe`. They differ from one of 22 well-known names by one character or by two swapped ones.
+
 ### CTI Enrichment
 
 The CTI enrichment function checks processes communicating with public remote IPs:

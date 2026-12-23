@@ -180,7 +180,68 @@ fn check_process(pdata: &ProcessData) -> Vec<String> {
         "winlogon.exe" => check_winlogon_process(&ctx),
         "runtimebroker.exe" => check_runtimebroker_process(&ctx),
         "taskhostw.exe" => check_taskhostw_process(&ctx),
-        _ => Vec::new(),
+        name => check_lookalike(name),
+    }
+}
+
+/// Windows programs whose names are often imitated
+const IMITATED: [&str; 22] = [
+    "audiodg.exe",
+    "conhost.exe",
+    "csrss.exe",
+    "ctfmon.exe",
+    "dllhost.exe",
+    "explorer.exe",
+    "lsaiso.exe",
+    "lsass.exe",
+    "regsvr32.exe",
+    "rundll32.exe",
+    "runtimebroker.exe",
+    "searchindexer.exe",
+    "services.exe",
+    "sihost.exe",
+    "smss.exe",
+    "spoolsv.exe",
+    "svchost.exe",
+    "taskhost.exe",
+    "taskhostw.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "wmiprvse.exe",
+];
+
+/// Check for a name that is easily mistaken for a Windows program, such as scvhost.exe
+fn check_lookalike(name: &str) -> Vec<String> {
+    if IMITATED.contains(&name) {
+        return Vec::new();
+    }
+    let similar: Vec<&str> = IMITATED
+        .into_iter()
+        .filter(|known| is_one_change_apart(name, known))
+        .collect();
+    if similar.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "Name looks like {} but is different",
+        similar.join(" or ")
+    )]
+}
+
+/// Whether one added, missing or different character, or two swapped ones, are the only
+/// difference between two texts
+fn is_one_change_apart(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let end = (a.iter().rev().zip(b.iter().rev()))
+        .take_while(|(x, y)| x == y)
+        .count();
+    match (&a[..a.len() - end], &b[..b.len() - end]) {
+        ([], [_]) | ([_], []) | ([_], [_]) => true,
+        ([a1, a2], [b1, b2]) => a1 == b2 && a2 == b1,
+        _ => false,
     }
 }
 
@@ -532,6 +593,46 @@ mod tests {
             ..process(pname)
         };
         !check_process(&pdata).is_empty()
+    }
+
+    #[test]
+    fn lookalike_names_are_flagged() {
+        for (name, known) in [
+            ("scvhost.exe", "svchost.exe"),
+            ("svhost.exe", "sihost.exe or svchost.exe"),
+            ("svchosts.exe", "svchost.exe"),
+            ("SVCH0ST.EXE", "svchost.exe"),
+            ("1sass.exe", "lsass.exe"),
+            ("lsasss.exe", "lsass.exe"),
+            ("cssrs.exe", "csrss.exe"),
+            ("winlogin.exe", "winlogon.exe"),
+            ("expl\u{43e}rer.exe", "explorer.exe"), // a Cyrillic letter
+            ("svchost.exe ", "svchost.exe"),
+        ] {
+            assert_eq!(
+                check_process(&process(name)),
+                [format!("Name looks like {known} but is different")],
+                "{name}"
+            );
+        }
+        for name in IMITATED.into_iter().chain([
+            "system",
+            "registry",
+            "lsm.exe",
+            "taskmgr.exe",
+            "taskhostex.exe",
+            "iexplore.exe",
+            "service.exe.bak",
+            "host.exe",
+            "",
+            "-",
+        ]) {
+            assert_eq!(
+                check_process(&process(name)),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
