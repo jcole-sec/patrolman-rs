@@ -303,7 +303,7 @@ pub fn display_top_risks(process_list: &[ProcessData], limit: usize) {
         let band = risk_band(pdata.risk_score);
         let score_label = colorize_for_console(pdata.risk_score, &pdata.risk_score.to_string());
         let band_label = colorize_for_console(pdata.risk_score, band);
-        let remote = format!("{}:{}", pdata.rip, pdata.rport);
+        let remote = pdata.remote_label();
         println!(
             "  {} [{}|{}] {} (PID {}) local={} remote={} intel={} flag={}",
             ">".bright_red(),
@@ -480,10 +480,7 @@ fn build_results_table(
                 Cell::new(pdata.risk_score.to_string()),
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
                 Cell::new(local_port_label(pdata)),
-                Cell::new(truncate_with_ellipsis(
-                    &format!("{}:{}", pdata.rip, pdata.rport),
-                    26,
-                )),
+                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 47)),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
             ];
@@ -536,10 +533,7 @@ fn build_results_table(
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
                 Cell::new(truncate_with_ellipsis(&pdata.puser, 22)),
                 Cell::new(local_port_label(pdata)),
-                Cell::new(truncate_with_ellipsis(
-                    &format!("{}:{}", pdata.rip, pdata.rport),
-                    30,
-                )),
+                Cell::new(truncate_with_ellipsis(&pdata.remote_label(), 47)),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
             ];
