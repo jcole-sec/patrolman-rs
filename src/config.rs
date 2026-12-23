@@ -15,7 +15,23 @@ pub struct Config {
     pub api_retry_backoff: f64,
 }
 
+/// The value of the API key in patrolman.conf.example
+const PLACEHOLDER_KEY: &str = "key_goes_here";
+
+/// Return the API key without quotes and spaces, or `None` if it is empty or the placeholder
+fn usable_key(text: &str) -> Option<String> {
+    let key = text.trim().trim_matches('"').trim();
+    (!key.is_empty() && key != PLACEHOLDER_KEY).then(|| key.to_string())
+}
+
 impl Config {
+    /// Use the key from the environment instead of the one from the file. If the variable is set
+    /// but empty, no key is used.
+    fn use_env_key(&mut self, env_key: &str) {
+        self.threatfox_api_key = usable_key(env_key);
+        self.key_loaded_from_config = false;
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let mut config = Config::default();
 
@@ -31,8 +47,7 @@ impl Config {
 
             // Load API key from config file
             if let Some(key) = ini.get("default", "threatfox_api_key") {
-                let cleaned_key = key.trim().trim_matches('"').to_string();
-                if !cleaned_key.is_empty() {
+                if let Some(cleaned_key) = usable_key(&key) {
                     // Secret hygiene guardrail: detect likely real keys in repo-local config files.
                     let key_looks_real = cleaned_key.len() >= 24
                         && cleaned_key.chars().all(|c| c.is_ascii_hexdigit());
@@ -83,8 +98,7 @@ impl Config {
 
         // Environment variable takes precedence over config file
         if let Ok(env_key) = env::var("THREATFOX_API_KEY") {
-            config.threatfox_api_key = Some(env_key);
-            config.key_loaded_from_config = false;
+            config.use_env_key(&env_key);
         }
 
         // Log configuration status
@@ -113,6 +127,37 @@ impl Default for Config {
             api_request_delay: 0.1,
             api_max_retries: 3,
             api_retry_backoff: 2.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_and_empty_keys_are_not_used() {
+        for text in ["", "  ", "\"\"", "key_goes_here", " \"key_goes_here\" "] {
+            assert_eq!(usable_key(text), None, "{text:?}");
+        }
+        assert_eq!(usable_key(" \"abc123\" ").as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn environment_replaces_the_key_from_the_file() {
+        for (env_key, expected) in [
+            ("other", Some("other")),
+            ("", None),
+            ("key_goes_here", None),
+        ] {
+            let mut config = Config {
+                threatfox_api_key: Some("abc123".to_string()),
+                key_loaded_from_config: true,
+                ..Config::default()
+            };
+            config.use_env_key(env_key);
+            assert_eq!(config.threatfox_api_key.as_deref(), expected);
+            assert!(!config.key_loaded_from_config);
         }
     }
 }

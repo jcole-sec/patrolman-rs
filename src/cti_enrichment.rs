@@ -411,11 +411,20 @@ mod tests {
         malwarebazaar: String,
         ripe: String,
     ) -> (ProcessData, Vec<String>) {
+        enrich_with(Some("key"), threatfox, malwarebazaar, ripe).await
+    }
+
+    async fn enrich_with(
+        key: Option<&str>,
+        threatfox: String,
+        malwarebazaar: String,
+        ripe: String,
+    ) -> (ProcessData, Vec<String>) {
         let services = Services {
             threatfox_url: threatfox,
             malwarebazaar_url: malwarebazaar,
             ripe_url: ripe,
-            ..Services::new(Some("key".to_string())).unwrap()
+            ..Services::new(key.map(String::from)).unwrap()
         };
         let (mut records, problems) = services.enrich(vec![record()], Duration::ZERO).await;
         (records.remove(0), problems)
@@ -448,6 +457,20 @@ mod tests {
             [&p.rip_cidr, &p.rip_netname, &p.rip_country],
             ["203.0.113.0/24", "EXAMPLE", "US"]
         );
+    }
+
+    #[tokio::test]
+    async fn only_ripe_is_asked_without_a_key() {
+        // The other two would report a failure if they were asked
+        let refuse = serve(403, "{}");
+        let ripe = serve(
+            200,
+            r#"{"data": {"records": [[{"key": "country", "value": "US"}]]}}"#,
+        );
+        let (p, problems) = enrich_with(None, refuse.clone(), refuse, ripe).await;
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(p.failed_lookups, Vec::<String>::new());
+        assert_eq!(p.rip_country, "US");
     }
 
     #[tokio::test]
