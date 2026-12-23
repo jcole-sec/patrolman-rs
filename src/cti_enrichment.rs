@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::net::IpAddr;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -24,6 +25,7 @@ const BATCH_SIZE: usize = 10;
 /// What ThreatFox knows about a hash or an IP, empty if it knows nothing
 #[derive(Debug, Default, Deserialize)]
 struct ThreatFoxData {
+    ioc: Option<String>,
     confidence_level: Option<u32>,
     threat_type: Option<String>,
     malware_printable: Option<String>,
@@ -130,6 +132,32 @@ fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Whether an entry from ThreatFox, such as `203.0.113.25:443`, is about this very IP.
+/// The search also finds longer addresses, such as 203.0.113.250.
+fn is_about_ip(data: &ThreatFoxData, ip: &str) -> bool {
+    let ioc = data.ioc.as_deref().unwrap_or_default();
+    // An IOC can be an IP, an IP with a port or a URL
+    let host = ioc.split_once("://").map_or(ioc, |(_, rest)| rest);
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None if host.matches(':').count() == 1 => host.split(':').next().unwrap_or_default(),
+        None => host,
+    };
+    match (host.parse::<IpAddr>(), ip.parse::<IpAddr>()) {
+        (Ok(found), Ok(wanted)) => found == wanted,
+        _ => false,
+    }
+}
+
+/// The entry ThreatFox is most confident about
+fn most_confident(entries: Vec<ThreatFoxData>) -> ThreatFoxData {
+    entries
+        .into_iter()
+        .max_by_key(|entry| entry.confidence_level)
+        .unwrap_or_default()
+}
+
 /// Send a request and return the JSON answer
 async fn read_json(request: RequestBuilder) -> Result<Value> {
     let response = request.send().await.map_err(|e| {
@@ -192,23 +220,28 @@ impl Services {
         })
     }
 
-    async fn threatfox(&self, query: Value) -> Result<ThreatFoxData> {
+    async fn threatfox(&self, query: Value) -> Result<Vec<ThreatFoxData>> {
         let request = self
             .client
             .post(&self.threatfox_url)
             .header("Auth-Key", self.api_key.as_deref().unwrap_or_default())
             .json(&query);
-        Ok(abuse_ch_entries(request).await?.pop().unwrap_or_default())
+        abuse_ch_entries(request).await
     }
 
     async fn threatfox_hash(&self, hash: String) -> Result<ThreatFoxData> {
-        self.threatfox(json!({"query": "search_hash", "hash": hash}))
-            .await
+        let entries = self
+            .threatfox(json!({"query": "search_hash", "hash": hash}))
+            .await?;
+        Ok(most_confident(entries))
     }
 
     async fn threatfox_ip(&self, ip: String) -> Result<ThreatFoxData> {
-        self.threatfox(json!({"query": "search_ioc", "search_term": ip}))
-            .await
+        let mut entries = self
+            .threatfox(json!({"query": "search_ioc", "search_term": ip}))
+            .await?;
+        entries.retain(|entry| is_about_ip(entry, &ip));
+        Ok(most_confident(entries))
     }
 
     async fn malwarebazaar(&self, hash: String) -> Result<MalwareBazaarData> {
@@ -400,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn results_are_added_to_the_record() {
         let (p, problems) = enrich(
-            serve(200, r#"{"query_status": "ok", "data": [{"confidence_level": 75, "threat_type": "botnet_cc", "malware_printable": "QakBot"}]}"#),
+            serve(200, r#"{"query_status": "ok", "data": [{"ioc": "203.0.113.25:443", "confidence_level": 75, "threat_type": "botnet_cc", "malware_printable": "QakBot"}]}"#),
             serve(200, r#"{"query_status": "ok", "data": [{"signature": "Quakbot", "file_type": "exe", "tags": ["a", "b"]}]}"#),
             serve(200, r#"{"data": {"records": [[{"key": "inetnum", "value": "203.0.113.0/24"}, {"key": "netname", "value": "EXAMPLE"}], [{"key": "country", "value": "US"}]]}}"#),
         )
@@ -495,6 +528,58 @@ mod tests {
                 "RIPE: 1 of 1 lookups failed: HTTP 500",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn best_entry_about_the_ip_is_used() {
+        let nothing = r#"{"query_status": "no_result"}"#;
+        let answer = r#"{"query_status": "ok", "data": [
+            {"ioc": "203.0.113.25:80", "confidence_level": 50, "malware_printable": "Low"},
+            {"ioc": "203.0.113.25:443", "confidence_level": 90, "malware_printable": "High"},
+            {"ioc": "203.0.113.25:8080", "malware_printable": "Unknown"},
+            {"ioc": "203.0.113.250:443", "confidence_level": 100, "malware_printable": "Other"}]}"#;
+        let ripe = serve(200, r#"{"data": {"records": []}}"#);
+        let (p, _) = enrich(serve(200, answer), serve(200, nothing), ripe).await;
+        assert_eq!([&p.rip_cti_confidence, &p.rip_cti_malware], ["90", "High"]);
+    }
+
+    #[test]
+    fn iocs_are_matched_as_whole_addresses() {
+        let about = |ioc: &str, ip| {
+            let entry = ThreatFoxData {
+                ioc: Some(ioc.to_string()),
+                ..Default::default()
+            };
+            is_about_ip(&entry, ip)
+        };
+        for ioc in [
+            "203.0.113.2",
+            "203.0.113.2:443",
+            "http://203.0.113.2/a:b",
+            "https://203.0.113.2:8443/x?y#z",
+        ] {
+            assert!(about(ioc, "203.0.113.2"), "{ioc}");
+        }
+        for ioc in [
+            "",
+            "203.0.113.25",
+            "203.0.113.25:443",
+            "1203.0.113.2",
+            "203.0.113.2.example.com",
+            "http://example.com/203.0.113.2",
+            "example.com",
+        ] {
+            assert!(!about(ioc, "203.0.113.2"), "{ioc}");
+        }
+        for ioc in [
+            "2001:db8::1",
+            "[2001:db8::1]:443",
+            "http://[2001:DB8:0::1]/",
+        ] {
+            assert!(about(ioc, "2001:db8::1"), "{ioc}");
+        }
+        assert!(!about("[2001:db8::11]:443", "2001:db8::1"));
+        assert!(!is_about_ip(&ThreatFoxData::default(), "203.0.113.2"));
     }
 
     #[test]
