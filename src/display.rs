@@ -1,6 +1,6 @@
 use anyhow::Result;
 use colored::Colorize;
-use comfy_table::{presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement, Table};
+use comfy_table::{presets::ASCII_FULL, Attribute, Cell, Color, ContentArrangement, Table};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -433,7 +433,7 @@ fn build_results_table(
     let compact = term_width < 105;
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
+    table.load_preset(ASCII_FULL);
     table.set_width(term_width.saturating_sub(1));
     table.set_content_arrangement(ContentArrangement::Dynamic);
 
@@ -678,6 +678,7 @@ mod tests {
             let row_count = table.row(0).map(|r| r.cell_iter().count());
 
             assert!(rendered.contains("4444/TCP"), "width {width}:\n{rendered}");
+            assert!(rendered.is_ascii(), "width {width}:\n{rendered}");
             assert_eq!(header_count, row_count, "width {width}");
         }
     }
