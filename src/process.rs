@@ -7,7 +7,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sysinfo::{Pid, System};
+use sysinfo::{Pid, Process, System};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR,
@@ -297,22 +297,53 @@ fn distinct(mut sockets: Vec<Socket>) -> Vec<Socket> {
     sockets
 }
 
+/// Start times are in units of 100 nanoseconds since 1970. This is one second.
+const SECOND: u64 = 10_000_000;
+
 /// Whether a process that started at `start` cannot be the parent of one that started at `child`.
-/// The times are in seconds, and 0 if they could not be read.
+/// The times are 0 if they could not be read.
 fn is_reused_id(start: u64, child: u64) -> bool {
-    child != 0 && start > child
+    // Of some processes, only the second is known
+    if start % SECOND == 0 || child % SECOND == 0 {
+        child != 0 && start / SECOND > child / SECOND
+    } else {
+        start > child
+    }
 }
 
-/// When a process started, in seconds since 1970, or 0 if it cannot be read
+/// When a process started, or 0 if it cannot be read
 fn get_start_time(process: HANDLE) -> u64 {
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;
     match unsafe { GetProcessTimes(process, created, exited, kernel, user) } {
-        // Windows counts in units of 100 nanoseconds since 1601
-        Ok(()) => ((u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
-            / 10_000_000)
-            .saturating_sub(11_644_473_600),
+        // Windows counts from 1601
+        Ok(()) => (u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+            .saturating_sub(11_644_473_600 * SECOND),
         Err(_) => 0,
+    }
+}
+
+/// When a process of the process list started. The list only has the second, and Windows can tell
+/// the exact time of most processes.
+fn get_listed_start_time(process: &Process) -> u64 {
+    let second = process.start_time() * SECOND;
+    let exact = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            process.pid().as_u32(),
+        )
+        .map_or(0, |handle| {
+            let time = get_start_time(handle);
+            let _ = CloseHandle(handle);
+            time
+        })
+    };
+    // Otherwise, a newer process has the ID by now
+    if exact / SECOND == process.start_time() {
+        exact
+    } else {
+        second
     }
 }
 
@@ -527,12 +558,15 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let mut ppid_name = get_parent_name(parent_pid, process.start_time());
+        let started = get_listed_start_time(process);
+        // The ID 4 is never reused, but System can have a later start time than its first children
+        let child_start = if parent_pid == 4 { 0 } else { started };
+        let mut ppid_name = get_parent_name(parent_pid, child_start);
         if ppid_name == BLANK {
             // Protected processes cannot be opened, but the process list has their names
             if let Some(parent) = system
                 .process(Pid::from_u32(parent_pid))
-                .filter(|parent| !is_reused_id(parent.start_time(), process.start_time()))
+                .filter(|parent| !is_reused_id(get_listed_start_time(parent), child_start))
             {
                 ppid_name = parent.name().to_string_lossy().to_string();
             }
@@ -557,7 +591,7 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             puser,
             cmdline,
             phash,
-            started: process.start_time(),
+            started,
             protocol: INTERNED_BLANK.clone(),
             ..Default::default()
         };
@@ -782,11 +816,19 @@ mod tests {
 
     #[test]
     fn a_parent_cannot_start_after_its_child() {
-        assert!(is_reused_id(101, 100));
-        assert!(!is_reused_id(100, 100));
-        assert!(!is_reused_id(99, 100));
-        assert!(!is_reused_id(0, 100));
-        assert!(!is_reused_id(100, 0));
+        assert!(is_reused_id(1001, 1000));
+        assert!(!is_reused_id(1000, 1000));
+        assert!(!is_reused_id(999, 1000));
+        assert!(!is_reused_id(0, 1000));
+        assert!(!is_reused_id(1000, 0));
+
+        // If only the second of one of them is known, the other is not compared more exactly
+        let second = 100 * SECOND;
+        assert!(!is_reused_id(second + 5, second));
+        assert!(!is_reused_id(second, second + 5));
+        assert!(!is_reused_id(second + 5, 0));
+        assert!(is_reused_id(second + 5, second - SECOND));
+        assert!(is_reused_id(second + SECOND, second + 5));
     }
 
     #[test]
@@ -794,11 +836,10 @@ mod tests {
         let own = std::process::id();
         let mut system = System::new();
         system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        let started = system.process(Pid::from_u32(own)).unwrap().start_time();
-        assert_eq!(
-            unsafe { get_start_time(windows::Win32::System::Threading::GetCurrentProcess()) },
-            started
-        );
+        let process = system.process(Pid::from_u32(own)).unwrap();
+        let started = get_listed_start_time(process);
+        assert_ne!(started % SECOND, 0, "the exact time");
+        assert_eq!(started / SECOND, process.start_time());
         assert_ne!(get_parent_name(own, started), BLANK);
         assert_ne!(get_parent_name(own, 0), BLANK);
         assert_eq!(get_parent_name(own, started - 1), BLANK);

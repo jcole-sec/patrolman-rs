@@ -21,7 +21,7 @@ pub struct ProcessData {
     pub cmdline: String,
     pub phash: String,
 
-    // When the process started, in seconds. Only for telling apart processes with the same ID.
+    // When the process started, as exactly as known. Only for telling apart processes with the same ID.
     #[serde(skip)]
     pub started: u64,
 
