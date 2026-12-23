@@ -76,6 +76,8 @@ The CTI enrichment function checks processes communicating with public remote IP
 
 Hash lookups are performed for all processes regardless of network activity.
 
+If lookups fail, for example because the API key is wrong or a service is busy, the program says which ones and why. The affected records show `?` in the Intel column and list the failed lookups in the `failed_lookups` field of the JSON output, so "nothing found" can be told apart from "not checked".
+
 ### Output Formats
 
 Tool output defaults to JSON, but also supports TSV and an interactive triage-first console display with risk bands, top-risk ranking, evidence-focused detections, and adaptive width-aware tables.

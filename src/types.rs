@@ -59,6 +59,9 @@ pub struct ProcessData {
     pub rip_cti_confidence: String,
     pub rip_cti_threat_type: String,
     pub rip_cti_malware: String,
+
+    // The lookups that failed, so that nothing found can be told apart from not checked
+    pub failed_lookups: Vec<String>,
 }
 
 // Serialization helpers for Arc<str>
@@ -109,6 +112,7 @@ impl Default for ProcessData {
             rip_cti_confidence: BLANK.to_string(),
             rip_cti_threat_type: BLANK.to_string(),
             rip_cti_malware: BLANK.to_string(),
+            failed_lookups: Vec::new(),
         }
     }
 }

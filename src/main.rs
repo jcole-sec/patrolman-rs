@@ -216,7 +216,10 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
             "Cyber Threat Intelligence enrichment",
             PhaseStatus::Starting,
         );
-        let result = run_cti_lookups(huntevil_list, config).await?;
+        let (result, problems) = run_cti_lookups(huntevil_list, config).await?;
+        for problem in problems {
+            println!("{}", format!("[!] {problem}").yellow());
+        }
         let threat_count = result
             .iter()
             .filter(|p| {

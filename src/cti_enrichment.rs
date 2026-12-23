@@ -1,10 +1,12 @@
-use anyhow::Result;
-use log::{debug, error, warn};
-use reqwest::{Client, StatusCode};
+use anyhow::{anyhow, bail, Result};
+use futures::future::join_all;
+use log::debug;
+use reqwest::{Client, RequestBuilder, StatusCode};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::future::Future;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -14,30 +16,21 @@ use crate::types::{ProcessData, BLANK};
 
 const THREATFOX_URL: &str = "https://threatfox-api.abuse.ch/api/v1/";
 const MALWAREBAZAAR_URL: &str = "https://mb-api.abuse.ch/api/v1/";
-const RIPE_URL_TEMPLATE: &str = "https://stat.ripe.net/data/whois/data.json?resource=";
+const RIPE_URL: &str = "https://stat.ripe.net/data/whois/data.json";
 
-#[derive(Debug, Deserialize)]
-struct ThreatFoxResponse {
-    #[allow(dead_code)]
-    query_status: Option<String>,
-    data: Option<Vec<ThreatFoxData>>,
-}
+/// Lookups of one kind that are sent at the same time
+const BATCH_SIZE: usize = 10;
 
-#[derive(Debug, Deserialize)]
+/// What ThreatFox knows about a hash or an IP, empty if it knows nothing
+#[derive(Debug, Default, Deserialize)]
 struct ThreatFoxData {
     confidence_level: Option<u32>,
     threat_type: Option<String>,
     malware_printable: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct MalwareBazaarResponse {
-    #[allow(dead_code)]
-    query_status: Option<String>,
-    data: Option<Vec<MalwareBazaarData>>,
-}
-
-#[derive(Debug, Deserialize)]
+/// What MalwareBazaar knows about a hash, empty if it knows nothing
+#[derive(Debug, Default, Deserialize)]
 struct MalwareBazaarData {
     signature: Option<String>,
     file_type: Option<String>,
@@ -60,541 +53,432 @@ struct RipeRecord {
     value: String,
 }
 
-/// Run CTI lookups for all processes with deduplication and parallel batching
+/// The outcome of all lookups of one kind: what was found, and why the others failed
+struct Lookups<T> {
+    name: &'static str,
+    found: HashMap<String, T>,
+    failed: HashMap<String, String>,
+}
+
+impl<T> Lookups<T> {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            found: HashMap::new(),
+            failed: HashMap::new(),
+        }
+    }
+
+    /// Look up every item, some at a time
+    async fn run<F, Fut>(name: &'static str, items: &[String], delay: Duration, lookup: F) -> Self
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let mut lookups = Self::new(name);
+        for batch in items.chunks(BATCH_SIZE) {
+            let answers = join_all(batch.iter().cloned().map(&lookup)).await;
+            for (item, answer) in batch.iter().zip(answers) {
+                match answer {
+                    Ok(data) => {
+                        lookups.found.insert(item.clone(), data);
+                    }
+                    Err(e) => {
+                        debug!("{} lookup failed for {}: {}", name, item, e);
+                        lookups.failed.insert(item.clone(), e.to_string());
+                    }
+                }
+            }
+            sleep(delay).await;
+        }
+        lookups
+    }
+
+    /// Return what was found for an item. If its lookup failed, note that in the record.
+    fn apply<'a>(&'a self, item: &str, failed_lookups: &mut Vec<String>) -> Option<&'a T> {
+        if self.failed.contains_key(item) {
+            failed_lookups.push(self.name.to_string());
+        }
+        self.found.get(item)
+    }
+
+    /// Describe the failures in one line, with the most common reason
+    fn problem(&self) -> Option<String> {
+        let mut reasons: HashMap<&str, usize> = HashMap::new();
+        for reason in self.failed.values() {
+            *reasons.entry(reason).or_default() += 1;
+        }
+        let (reason, _) = reasons
+            .into_iter()
+            .max_by_key(|(reason, count)| (*count, *reason))?;
+        Some(format!(
+            "{}: {} of {} lookups failed: {}",
+            self.name,
+            self.failed.len(),
+            self.failed.len() + self.found.len(),
+            reason
+        ))
+    }
+}
+
+fn or_blank(value: &Option<String>) -> String {
+    value.clone().unwrap_or_else(|| BLANK.to_string())
+}
+
+/// Whether a value is a SHA-256 hash that can be looked up
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Send a request and return the JSON answer
+async fn read_json(request: RequestBuilder) -> Result<Value> {
+    let response = request.send().await.map_err(|e| {
+        anyhow!(if e.is_timeout() {
+            "no answer in time"
+        } else {
+            "no connection"
+        })
+    })?;
+    let status = response.status();
+    if status != StatusCode::OK {
+        bail!("HTTP {}", status.as_u16());
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| anyhow!("unexpected answer"))
+}
+
+/// Send a request to an abuse.ch service and return the entries it found
+async fn abuse_ch_entries<T: DeserializeOwned>(request: RequestBuilder) -> Result<Vec<T>> {
+    let mut answer = read_json(request).await.map_err(|e| {
+        if matches!(e.to_string().as_str(), "HTTP 401" | "HTTP 403") {
+            anyhow!("{e}, check the API key")
+        } else {
+            e
+        }
+    })?;
+    match answer["query_status"].as_str() {
+        Some("ok") => {
+            serde_json::from_value(answer["data"].take()).map_err(|_| anyhow!("unexpected answer"))
+        }
+        Some("no_result" | "no_results" | "hash_not_found") => Ok(Vec::new()),
+        Some(status) => bail!("the service answered {}", status.escape_default()),
+        None => bail!("unexpected answer"),
+    }
+}
+
+/// The lookup services
+struct Services {
+    client: Client,
+    api_key: Option<String>,
+    threatfox_url: String,
+    malwarebazaar_url: String,
+    ripe_url: String,
+}
+
+impl Services {
+    fn new(api_key: Option<String>) -> Result<Self> {
+        Ok(Self {
+            client: Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(30)) // RIPE can take more than ten seconds
+                .pool_max_idle_per_host(20)
+                .build()?,
+            api_key,
+            threatfox_url: THREATFOX_URL.to_string(),
+            malwarebazaar_url: MALWAREBAZAAR_URL.to_string(),
+            ripe_url: RIPE_URL.to_string(),
+        })
+    }
+
+    async fn threatfox(&self, query: Value) -> Result<ThreatFoxData> {
+        let request = self
+            .client
+            .post(&self.threatfox_url)
+            .header("Auth-Key", self.api_key.as_deref().unwrap_or_default())
+            .json(&query);
+        Ok(abuse_ch_entries(request).await?.pop().unwrap_or_default())
+    }
+
+    async fn threatfox_hash(&self, hash: String) -> Result<ThreatFoxData> {
+        self.threatfox(json!({"query": "search_hash", "hash": hash}))
+            .await
+    }
+
+    async fn threatfox_ip(&self, ip: String) -> Result<ThreatFoxData> {
+        self.threatfox(json!({"query": "search_ioc", "search_term": ip}))
+            .await
+    }
+
+    async fn malwarebazaar(&self, hash: String) -> Result<MalwareBazaarData> {
+        // MalwareBazaar uses form-urlencoded data, not JSON
+        let request = self
+            .client
+            .post(&self.malwarebazaar_url)
+            .header("Auth-Key", self.api_key.as_deref().unwrap_or_default())
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(format!("query=get_info&hash={hash}"));
+        Ok(abuse_ch_entries(request).await?.pop().unwrap_or_default())
+    }
+
+    async fn ripe(&self, ip: String) -> Result<HashMap<String, String>> {
+        let request = self
+            .client
+            .get(format!("{}?resource={}", self.ripe_url, ip));
+        let response: RipeResponse = serde_json::from_value(read_json(request).await?)
+            .map_err(|_| anyhow!("unexpected answer"))?;
+        Ok(response
+            .data
+            .and_then(|data| data.records)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|record| (record.key, record.value))
+            .collect())
+    }
+
+    /// Look up the hashes and public IPs of all records, each one once. Returns the records
+    /// with the results, and a description of each service that failed.
+    async fn enrich(
+        &self,
+        mut records: Vec<ProcessData>,
+        delay: Duration,
+    ) -> (Vec<ProcessData>, Vec<String>) {
+        let hashes: HashSet<String> = records
+            .iter()
+            .filter(|p| self.api_key.is_some() && is_sha256(&p.phash))
+            .map(|p| p.phash.clone())
+            .collect();
+        let ips: HashSet<String> = records
+            .iter()
+            .filter(|p| get_ip_type(&p.rip) == "PUBLIC")
+            .map(|p| p.rip.clone())
+            .collect();
+        debug!(
+            "Deduplication: {} processes -> {} unique hashes, {} unique IPs",
+            records.len(),
+            hashes.len(),
+            ips.len()
+        );
+        let hashes: Vec<String> = hashes.into_iter().collect();
+        let ips: Vec<String> = ips.into_iter().collect();
+        let threatfox_ips: &[String] = if self.api_key.is_some() { &ips } else { &[] };
+
+        let (threatfox_hashes, malwarebazaar, ripe, threatfox_ips) = tokio::join!(
+            Lookups::run("ThreatFox hash", &hashes, delay, |hash| self
+                .threatfox_hash(hash)),
+            Lookups::run("MalwareBazaar", &hashes, delay, |hash| self
+                .malwarebazaar(hash)),
+            Lookups::run("RIPE", &ips, delay, |ip| self.ripe(ip)),
+            Lookups::run("ThreatFox IP", threatfox_ips, delay, |ip| self
+                .threatfox_ip(ip)),
+        );
+
+        for p in &mut records {
+            let failed = &mut p.failed_lookups;
+            if let Some(data) = threatfox_hashes.apply(&p.phash, failed) {
+                p.hash_cti_confidence = or_blank(&data.confidence_level.map(|c| c.to_string()));
+                p.hash_cti_threat_type = or_blank(&data.threat_type);
+                p.hash_cti_malware = or_blank(&data.malware_printable);
+            }
+            if let Some(data) = malwarebazaar.apply(&p.phash, failed) {
+                p.hash_mb_signature = or_blank(&data.signature);
+                p.hash_mb_tags = or_blank(&data.tags.as_ref().map(|tags| tags.join(", ")));
+                p.hash_mb_file_type = or_blank(&data.file_type);
+            }
+            if let Some(data) = ripe.apply(&p.rip, failed) {
+                let first =
+                    |keys: [&str; 2]| or_blank(&keys.iter().find_map(|k| data.get(*k).cloned()));
+                p.rip_cidr = first(["CIDR", "inetnum"]);
+                p.rip_netname = first(["netname", "NetName"]);
+                p.rip_country = first(["country", "Country"]);
+            }
+            if let Some(data) = threatfox_ips.apply(&p.rip, failed) {
+                p.rip_cti_confidence = or_blank(&data.confidence_level.map(|c| c.to_string()));
+                p.rip_cti_threat_type = or_blank(&data.threat_type);
+                p.rip_cti_malware = or_blank(&data.malware_printable);
+            }
+        }
+
+        let problems = [
+            threatfox_hashes.problem(),
+            malwarebazaar.problem(),
+            ripe.problem(),
+            threatfox_ips.problem(),
+        ];
+        (records, problems.into_iter().flatten().collect())
+    }
+}
+
+/// Run CTI lookups for all processes. Also returns a description of each service that failed.
 pub async fn run_cti_lookups(
     process_list: Vec<ProcessData>,
     config: &Config,
-) -> Result<Vec<ProcessData>> {
-    let client = Arc::new(
-        Client::builder()
-            .timeout(Duration::from_secs(5))
-            .pool_max_idle_per_host(20)
-            .build()?,
-    );
+) -> Result<(Vec<ProcessData>, Vec<String>)> {
+    let services = Services::new(config.threatfox_api_key.clone())?;
+    let delay = Duration::try_from_secs_f64(config.api_request_delay).unwrap_or_default();
+    Ok(services.enrich(process_list, delay).await)
+}
 
-    // Step 1: Collect unique hashes and IPs that need lookup
-    let mut unique_hashes = HashSet::new();
-    let mut unique_ips = HashSet::new();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
-    for pdata in &process_list {
-        // Collect unique hashes
-        if pdata.phash != BLANK && config.threatfox_api_key.is_some() {
-            unique_hashes.insert(pdata.phash.clone());
-        }
+    const HASH: &str = "01b28477d034ad53c65c600e1cbe705efbaf34d512636afef3f20f288e003075";
+    const IP: &str = "203.0.113.25";
 
-        // Collect unique public IPs
-        if pdata.rip != BLANK && get_ip_type(&pdata.rip) == "PUBLIC" {
-            unique_ips.insert(pdata.rip.clone());
+    /// Start a server that gives every request the same answer
+    fn serve(status: u16, body: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let answer = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // Read the whole request, or closing the connection could discard the answer
+                loop {
+                    let count = stream.read(&mut buffer).unwrap_or(0);
+                    request.extend_from_slice(&buffer[..count]);
+                    let text = String::from_utf8_lossy(&request).to_lowercase();
+                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length: "))
+                            .map_or(0, |length| length.trim().parse().unwrap());
+                        body.len() >= length
+                    });
+                    if count == 0 || done {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        url
+    }
+
+    fn record() -> ProcessData {
+        ProcessData {
+            phash: HASH.to_string(),
+            rip: IP.to_string(),
+            ..Default::default()
         }
     }
 
-    let total_processes = process_list.len();
-    let unique_hash_count = unique_hashes.len();
-    let unique_ip_count = unique_ips.len();
+    async fn enrich(
+        threatfox: String,
+        malwarebazaar: String,
+        ripe: String,
+    ) -> (ProcessData, Vec<String>) {
+        let services = Services {
+            threatfox_url: threatfox,
+            malwarebazaar_url: malwarebazaar,
+            ripe_url: ripe,
+            ..Services::new(Some("key".to_string())).unwrap()
+        };
+        let (mut records, problems) = services.enrich(vec![record()], Duration::ZERO).await;
+        (records.remove(0), problems)
+    }
 
-    debug!(
-        "Deduplication: {} processes -> {} unique hashes, {} unique IPs",
-        total_processes, unique_hash_count, unique_ip_count
-    );
-
-    // Step 2: Perform deduplicated lookups - run ThreatFox and MalwareBazaar concurrently
-    let (hash_cache, mb_cache, (ripe_cache, ip_cache)) = tokio::join!(
-        lookup_unique_hashes(
-            &client,
-            unique_hashes.clone(),
-            config.threatfox_api_key.as_deref(),
-            config.api_request_delay,
-        ),
-        lookup_unique_hashes_malwarebazaar(
-            &client,
-            unique_hashes.clone(),
-            config.threatfox_api_key.as_deref(),
-            config.api_request_delay,
-        ),
-        lookup_unique_ips(
-            &client,
-            unique_ips,
-            config.threatfox_api_key.as_deref(),
-            config.api_request_delay,
+    #[tokio::test]
+    async fn results_are_added_to_the_record() {
+        let (p, problems) = enrich(
+            serve(200, r#"{"query_status": "ok", "data": [{"confidence_level": 75, "threat_type": "botnet_cc", "malware_printable": "QakBot"}]}"#),
+            serve(200, r#"{"query_status": "ok", "data": [{"signature": "Quakbot", "file_type": "exe", "tags": ["a", "b"]}]}"#),
+            serve(200, r#"{"data": {"records": [[{"key": "inetnum", "value": "203.0.113.0/24"}, {"key": "netname", "value": "EXAMPLE"}], [{"key": "country", "value": "US"}]]}}"#),
         )
-    );
-
-    // Step 3: Apply cached results to all processes
-    let enriched_list: Vec<ProcessData> = process_list
-        .into_iter()
-        .map(|mut pdata| {
-            // Apply ThreatFox hash data from cache
-            if pdata.phash != BLANK {
-                if let Some(hash_data) = hash_cache.get(&pdata.phash) {
-                    pdata.hash_cti_confidence = hash_data.0.clone();
-                    pdata.hash_cti_threat_type = hash_data.1.clone();
-                    pdata.hash_cti_malware = hash_data.2.clone();
-                }
-
-                // Apply MalwareBazaar hash data from cache
-                if let Some(mb_data) = mb_cache.get(&pdata.phash) {
-                    pdata.hash_mb_signature = mb_data.0.clone();
-                    pdata.hash_mb_tags = mb_data.1.clone();
-                    pdata.hash_mb_file_type = mb_data.2.clone();
-                }
-            }
-
-            // Apply IP data from cache
-            if pdata.rip != BLANK && get_ip_type(&pdata.rip) == "PUBLIC" {
-                if let Some(ripe_data) = ripe_cache.get(&pdata.rip) {
-                    pdata.rip_cidr = ripe_data.0.clone();
-                    pdata.rip_netname = ripe_data.1.clone();
-                    pdata.rip_country = ripe_data.2.clone();
-                }
-
-                if let Some(ip_data) = ip_cache.get(&pdata.rip) {
-                    pdata.rip_cti_confidence = ip_data.0.clone();
-                    pdata.rip_cti_threat_type = ip_data.1.clone();
-                    pdata.rip_cti_malware = ip_data.2.clone();
-                }
-            }
-
-            pdata
-        })
-        .collect();
-
-    Ok(enriched_list)
-}
-
-/// Lookup unique hashes in parallel batches
-async fn lookup_unique_hashes(
-    client: &Client,
-    hashes: HashSet<String>,
-    api_key: Option<&str>,
-    delay: f64,
-) -> HashMap<String, (String, String, String)> {
-    let mut cache = HashMap::new();
-
-    if hashes.is_empty() || api_key.is_none() {
-        return cache;
+        .await;
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(p.failed_lookups, Vec::<String>::new());
+        assert_eq!(
+            [
+                &p.hash_cti_confidence,
+                &p.hash_cti_malware,
+                &p.rip_cti_threat_type,
+                &p.rip_cti_malware
+            ],
+            ["75", "QakBot", "botnet_cc", "QakBot"]
+        );
+        assert_eq!(
+            [&p.hash_mb_signature, &p.hash_mb_file_type, &p.hash_mb_tags],
+            ["Quakbot", "exe", "a, b"]
+        );
+        assert_eq!(
+            [&p.rip_cidr, &p.rip_netname, &p.rip_country],
+            ["203.0.113.0/24", "EXAMPLE", "US"]
+        );
     }
 
-    let api_key = api_key.unwrap();
-    let batch_size = 10;
-    let delay_duration = Duration::from_secs_f64(delay);
-
-    let hash_vec: Vec<String> = hashes.into_iter().collect();
-
-    for batch in hash_vec.chunks(batch_size) {
-        let tasks: Vec<_> = batch
-            .iter()
-            .map(|hash| {
-                let hash = hash.clone();
-                let api_key = api_key.to_string();
-                async move {
-                    let result = threatfox_hash_lookup(client, &hash, &api_key).await;
-                    (hash, result)
-                }
-            })
-            .collect();
-
-        let results = futures::future::join_all(tasks).await;
-
-        for (hash, result) in results {
-            match result {
-                Ok(data) => {
-                    cache.insert(
-                        hash,
-                        (
-                            data.confidence_level
-                                .map(|c| c.to_string())
-                                .unwrap_or_else(|| BLANK.to_string()),
-                            data.threat_type.unwrap_or_else(|| BLANK.to_string()),
-                            data.malware_printable.unwrap_or_else(|| BLANK.to_string()),
-                        ),
-                    );
-                }
-                Err(e) => {
-                    error!("Hash lookup failed for {}: {}", hash, e);
-                }
-            }
-        }
-
-        sleep(delay_duration).await;
+    #[tokio::test]
+    async fn finding_nothing_is_not_a_failure() {
+        let (p, problems) = enrich(
+            serve(
+                200,
+                r#"{"query_status": "no_result", "data": "Your search did not yield any results"}"#,
+            ),
+            serve(200, r#"{"query_status": "hash_not_found"}"#),
+            serve(200, r#"{"data": {"records": []}}"#),
+        )
+        .await;
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(p.failed_lookups, Vec::<String>::new());
+        assert_eq!(
+            [&p.hash_cti_malware, &p.hash_mb_signature, &p.rip_cidr],
+            ["-", "-", "-"]
+        );
     }
 
-    cache
-}
-
-/// Lookup unique IPs in parallel batches (RIPE + ThreatFox)
-async fn lookup_unique_ips(
-    client: &Client,
-    ips: HashSet<String>,
-    api_key: Option<&str>,
-    delay: f64,
-) -> (
-    HashMap<String, (String, String, String)>,
-    HashMap<String, (String, String, String)>,
-) {
-    let mut ripe_cache = HashMap::new();
-    let mut ip_cache = HashMap::new();
-
-    if ips.is_empty() {
-        return (ripe_cache, ip_cache);
+    #[tokio::test]
+    async fn failures_are_reported() {
+        // A port that nothing listens on
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/", listener.local_addr().unwrap())
+        };
+        let (p, problems) = enrich(serve(403, "{}"), serve(200, "no json"), closed).await;
+        assert_eq!(
+            problems,
+            [
+                "ThreatFox hash: 1 of 1 lookups failed: HTTP 403, check the API key",
+                "MalwareBazaar: 1 of 1 lookups failed: unexpected answer",
+                "RIPE: 1 of 1 lookups failed: no connection",
+                "ThreatFox IP: 1 of 1 lookups failed: HTTP 403, check the API key",
+            ]
+        );
+        assert_eq!(
+            p.failed_lookups,
+            ["ThreatFox hash", "MalwareBazaar", "RIPE", "ThreatFox IP"]
+        );
+        assert_eq!([&p.hash_cti_malware, &p.rip_cti_malware], ["-", "-"]);
     }
 
-    let batch_size = 10;
-    let delay_duration = Duration::from_secs_f64(delay);
-    let ip_vec: Vec<String> = ips.into_iter().collect();
-
-    for batch in ip_vec.chunks(batch_size) {
-        let tasks: Vec<_> = batch
-            .iter()
-            .map(|ip| {
-                let ip = ip.clone();
-                let api_key_clone = api_key.map(|s| s.to_string());
-                async move {
-                    let ripe_result = ripe_lookup(client, &ip).await;
-
-                    let ip_result = if let Some(key) = api_key_clone {
-                        threatfox_ip_lookup(client, &ip, &key).await
-                    } else {
-                        Ok(ThreatFoxData {
-                            confidence_level: None,
-                            threat_type: None,
-                            malware_printable: None,
-                        })
-                    };
-
-                    (ip, ripe_result, ip_result)
-                }
-            })
-            .collect();
-
-        let results = futures::future::join_all(tasks).await;
-
-        for (ip, ripe_result, ip_result) in results {
-            // Process RIPE data
-            match ripe_result {
-                Ok(ripe_data) => {
-                    let cidr = ripe_data
-                        .get("CIDR")
-                        .or_else(|| ripe_data.get("inetnum"))
-                        .cloned()
-                        .unwrap_or_else(|| BLANK.to_string());
-                    let netname = ripe_data
-                        .get("netname")
-                        .or_else(|| ripe_data.get("NetName"))
-                        .cloned()
-                        .unwrap_or_else(|| BLANK.to_string());
-                    let country = ripe_data
-                        .get("country")
-                        .or_else(|| ripe_data.get("Country"))
-                        .cloned()
-                        .unwrap_or_else(|| BLANK.to_string());
-
-                    ripe_cache.insert(ip.clone(), (cidr, netname, country));
-                }
-                Err(e) => {
-                    error!("RIPE lookup failed for {}: {}", ip, e);
-                }
-            }
-
-            // Process ThreatFox IP data
-            match ip_result {
-                Ok(data) => {
-                    ip_cache.insert(
-                        ip,
-                        (
-                            data.confidence_level
-                                .map(|c| c.to_string())
-                                .unwrap_or_else(|| BLANK.to_string()),
-                            data.threat_type.unwrap_or_else(|| BLANK.to_string()),
-                            data.malware_printable.unwrap_or_else(|| BLANK.to_string()),
-                        ),
-                    );
-                }
-                Err(e) => {
-                    error!("ThreatFox IP lookup failed for {}: {}", ip, e);
-                }
-            }
-        }
-
-        sleep(delay_duration).await;
+    #[tokio::test]
+    async fn refused_queries_are_failures() {
+        let url = serve(200, r#"{"query_status": "unknown_auth_key"}"#);
+        let (_, problems) = enrich(url.clone(), url, serve(500, "")).await;
+        assert_eq!(
+            problems[..3],
+            [
+                "ThreatFox hash: 1 of 1 lookups failed: the service answered unknown_auth_key",
+                "MalwareBazaar: 1 of 1 lookups failed: the service answered unknown_auth_key",
+                "RIPE: 1 of 1 lookups failed: HTTP 500",
+            ]
+        );
     }
 
-    (ripe_cache, ip_cache)
-}
-
-/// Perform ThreatFox hash lookup
-async fn threatfox_hash_lookup(
-    client: &Client,
-    hash: &str,
-    api_key: &str,
-) -> Result<ThreatFoxData> {
-    let body = json!({
-        "query": "search_hash",
-        "hash": hash
-    });
-
-    let response = match client
-        .post(THREATFOX_URL)
-        .header("Content-Type", "application/json")
-        .header("Auth-Key", api_key)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(_) => {
-            // Network error - return empty data
-            return Ok(ThreatFoxData {
-                confidence_level: None,
-                threat_type: None,
-                malware_printable: None,
-            });
-        }
-    };
-
-    if response.status() != StatusCode::OK {
-        warn!("ThreatFox hash request failed: {}", response.status());
-        return Ok(ThreatFoxData {
-            confidence_level: None,
-            threat_type: None,
-            malware_printable: None,
-        });
-    }
-
-    // Handle response - ThreatFox may return no_result status without data field
-    match response.json::<ThreatFoxResponse>().await {
-        Ok(threat_response) => {
-            Ok(threat_response
-                .data
-                .and_then(|mut v| v.pop())
-                .unwrap_or(ThreatFoxData {
-                    confidence_level: None,
-                    threat_type: None,
-                    malware_printable: None,
-                }))
-        }
-        Err(_) => {
-            // API returned unexpected format (likely no_result)
-            Ok(ThreatFoxData {
-                confidence_level: None,
-                threat_type: None,
-                malware_printable: None,
-            })
+    #[test]
+    fn only_real_hashes_are_looked_up() {
+        assert!(is_sha256(HASH));
+        for value in ["-", "", "bad_hash_1", &HASH[1..]] {
+            assert!(!is_sha256(value), "{value}");
         }
     }
-}
-
-/// Lookup unique hashes in MalwareBazaar
-async fn lookup_unique_hashes_malwarebazaar(
-    client: &Client,
-    hashes: HashSet<String>,
-    api_key: Option<&str>,
-    delay: f64,
-) -> HashMap<String, (String, String, String)> {
-    let mut cache = HashMap::new();
-
-    if hashes.is_empty() || api_key.is_none() {
-        return cache;
-    }
-
-    let api_key = api_key.unwrap();
-    let batch_size = 10;
-    let delay_duration = Duration::from_secs_f64(delay);
-    let hash_vec: Vec<String> = hashes.into_iter().collect();
-
-    for batch in hash_vec.chunks(batch_size) {
-        let tasks: Vec<_> = batch
-            .iter()
-            .map(|hash| {
-                let hash = hash.clone();
-                let api_key = api_key.to_string();
-                async move {
-                    let result = malwarebazaar_hash_lookup(client, &hash, &api_key).await;
-                    (hash, result)
-                }
-            })
-            .collect();
-
-        let results = futures::future::join_all(tasks).await;
-
-        for (hash, result) in results {
-            match result {
-                Ok(data) => {
-                    cache.insert(
-                        hash,
-                        (
-                            data.signature.unwrap_or_else(|| BLANK.to_string()),
-                            data.tags
-                                .map(|t| t.join(", "))
-                                .unwrap_or_else(|| BLANK.to_string()),
-                            data.file_type.unwrap_or_else(|| BLANK.to_string()),
-                        ),
-                    );
-                }
-                Err(e) => {
-                    // Silently skip errors for MalwareBazaar lookups
-                    log::debug!("MalwareBazaar lookup failed for {}: {}", hash, e);
-                }
-            }
-        }
-
-        sleep(delay_duration).await;
-    }
-
-    cache
-}
-
-/// Perform MalwareBazaar hash lookup
-async fn malwarebazaar_hash_lookup(
-    client: &Client,
-    hash: &str,
-    api_key: &str,
-) -> Result<MalwareBazaarData> {
-    // MalwareBazaar uses form-urlencoded data, not JSON
-    let params = [("query", "get_info"), ("hash", hash)];
-
-    let response = match client
-        .post(MALWAREBAZAAR_URL)
-        .header("Auth-Key", api_key)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(format!("query={}&hash={}", params[0].1, params[1].1))
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(_) => {
-            // Network error - return empty data
-            return Ok(MalwareBazaarData {
-                signature: None,
-                file_type: None,
-                tags: None,
-            });
-        }
-    };
-
-    if response.status() != StatusCode::OK {
-        return Ok(MalwareBazaarData {
-            signature: None,
-            file_type: None,
-            tags: None,
-        });
-    }
-
-    // Handle response - MalwareBazaar may return no_result status
-    match response.json::<MalwareBazaarResponse>().await {
-        Ok(mb_response) => {
-            Ok(mb_response
-                .data
-                .and_then(|mut v| v.pop())
-                .unwrap_or(MalwareBazaarData {
-                    signature: None,
-                    file_type: None,
-                    tags: None,
-                }))
-        }
-        Err(_) => {
-            // API returned unexpected format
-            Ok(MalwareBazaarData {
-                signature: None,
-                file_type: None,
-                tags: None,
-            })
-        }
-    }
-}
-
-/// Perform ThreatFox IP lookup
-async fn threatfox_ip_lookup(client: &Client, ip: &str, api_key: &str) -> Result<ThreatFoxData> {
-    let body = json!({
-        "query": "search_ioc",
-        "search_term": ip
-    });
-
-    let response = match client
-        .post(THREATFOX_URL)
-        .header("Content-Type", "application/json")
-        .header("Auth-Key", api_key)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(_) => {
-            // Network error - return empty data
-            return Ok(ThreatFoxData {
-                confidence_level: None,
-                threat_type: None,
-                malware_printable: None,
-            });
-        }
-    };
-
-    if response.status() != StatusCode::OK {
-        warn!("ThreatFox IP request failed: {}", response.status());
-        return Ok(ThreatFoxData {
-            confidence_level: None,
-            threat_type: None,
-            malware_printable: None,
-        });
-    }
-
-    // Handle response - ThreatFox may return no_result status without data field
-    match response.json::<ThreatFoxResponse>().await {
-        Ok(threat_response) => {
-            Ok(threat_response
-                .data
-                .and_then(|mut v| v.pop())
-                .unwrap_or(ThreatFoxData {
-                    confidence_level: None,
-                    threat_type: None,
-                    malware_printable: None,
-                }))
-        }
-        Err(_) => {
-            // API returned unexpected format (likely no_result)
-            Ok(ThreatFoxData {
-                confidence_level: None,
-                threat_type: None,
-                malware_printable: None,
-            })
-        }
-    }
-}
-
-/// Perform RIPE lookup
-async fn ripe_lookup(client: &Client, ip: &str) -> Result<HashMap<String, String>> {
-    let url = format!("{}{}", RIPE_URL_TEMPLATE, ip);
-
-    let response = match client.get(&url).send().await {
-        Ok(resp) => resp,
-        Err(_) => {
-            // Network error - return empty data
-            return Ok(HashMap::new());
-        }
-    };
-
-    if response.status() != StatusCode::OK {
-        return Ok(HashMap::new());
-    }
-
-    let ripe_response = match response.json::<RipeResponse>().await {
-        Ok(resp) => resp,
-        Err(_) => {
-            // JSON decoding error - return empty data
-            return Ok(HashMap::new());
-        }
-    };
-
-    let mut result = HashMap::new();
-
-    if let Some(data) = ripe_response.data {
-        if let Some(records) = data.records {
-            for record_set in records {
-                for record in record_set {
-                    result.insert(record.key, record.value);
-                }
-            }
-        }
-    }
-
-    Ok(result)
 }
