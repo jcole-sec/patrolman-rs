@@ -216,7 +216,7 @@ $env:THREATFOX_API_KEY = "your_api_key_here"
 #### Priority Order
 
 Patrolman checks for API keys in this order:
-1. **Environment variable** (`THREATFOX_API_KEY`)
+1. **Environment variable** (`THREATFOX_API_KEY`). If it is set but empty, no key is used.
 2. **Configuration file** (`patrolman.conf`)
 3. **None** - Running in limited mode (RIPE lookups only)
 
