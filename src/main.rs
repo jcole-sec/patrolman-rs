@@ -6,11 +6,11 @@ mod huntevil;
 mod process;
 mod types;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Local;
 use colored::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -18,8 +18,8 @@ use config::Config;
 use cti_enrichment::run_cti_lookups;
 use display::{
     display_banner, display_delta_summary, display_phase, display_results, display_run_header,
-    display_summary, display_threats, display_top_risks, write_json_output, write_tsv_output,
-    DeltaSummary, PhaseStatus, RunContext,
+    display_summary, display_threats, display_top_risks, local_port_label, write_json_output,
+    write_tsv_output, DeltaSummary, PhaseStatus, RunContext,
 };
 use huntevil::{is_known, run_huntevil_checks};
 use process::get_process_list;
@@ -52,6 +52,16 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
+/// The number of processes that the records are about
+fn count_processes(records: &[ProcessData]) -> usize {
+    records.iter().map(|p| p.pid).collect::<HashSet<_>>().len()
+}
+
+/// Whether a record is listed without `--all`
+fn is_notable(p: &ProcessData) -> bool {
+    p.has_socket() || !p.hunt_flags.is_empty()
+}
+
 /// The number of processes whose path or user could not be read. The kernel has no path.
 fn count_unreadable(records: &[ProcessData]) -> usize {
     records
@@ -62,19 +72,30 @@ fn count_unreadable(records: &[ProcessData]) -> usize {
         .len()
 }
 
+/// Create the folder for the output files if needed, and check that files can be created in it.
+fn prepare_output_dir(folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("Could not create the folder {}", folder.display()))?;
+    let test_file = folder.join(format!("patrolman_{}.tmp", std::process::id()));
+    std::fs::File::create_new(&test_file)
+        .with_context(|| format!("Could not create files in the folder {}", folder.display()))?;
+    std::fs::remove_file(&test_file)
+        .with_context(|| format!("Could not remove {}", test_file.display()))
+}
+
 /// Identity of a record across runs.
 ///
 /// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
 /// local endpoint, so each port a process opens is tracked separately. Connections are
 /// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
+/// Windows can give the ID of a process that has exited to a new one, which then has another
+/// start time.
 fn snapshot_key(p: &ProcessData) -> String {
+    let process = format!("{}|{}|{}", p.pid, p.started, p.pname);
     if !p.has_remote() {
-        format!(
-            "{}|{}|{}|local|{}|{}",
-            p.pid, p.pname, p.protocol, p.lip, p.lport
-        )
+        format!("{process}|{}|local|{}|{}", p.protocol, p.lip, p.lport)
     } else {
-        format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+        format!("{process}|{}|{}", p.rip, p.rport)
     }
 }
 
@@ -89,6 +110,18 @@ struct RecordState {
     failed_lookups: Vec<String>,
     path: String,
     user: String,
+}
+
+/// Describe a record in one line, such as `app.exe (PID 42) to 192.0.2.1:443`
+fn describe_record(p: &ProcessData) -> String {
+    let process = format!("{} (PID {})", p.pname, p.pid);
+    if p.has_remote() {
+        format!("{process} to {}", p.remote_label())
+    } else if p.lport != 0 {
+        format!("{process} on local port {}", local_port_label(p))
+    } else {
+        process
+    }
 }
 
 impl RecordState {
@@ -137,8 +170,8 @@ impl RecordState {
     }
 }
 
-/// Record states from one run, by snapshot key.
-type Snapshot = HashMap<String, RecordState>;
+/// Record states and descriptions from one run, by snapshot key.
+type Snapshot = HashMap<String, (RecordState, String)>;
 
 /// Compare a scan with the previous one. The returned map holds the reason each new or
 /// changed record is reported, by snapshot key.
@@ -165,7 +198,7 @@ fn compute_delta(
                 new_count += 1;
                 changes.insert(key.clone(), "new".to_string());
             }
-            Some(prev_state) => {
+            Some((prev_state, _)) => {
                 persistent_count += 1;
                 if let Some(reason) = state.describe_change(prev_state) {
                     changed_count += 1;
@@ -174,19 +207,21 @@ fn compute_delta(
             }
         }
 
-        current_map.insert(key, state);
+        current_map.insert(key, (state, describe_record(p)));
     }
 
-    let resolved_count = previous
-        .keys()
-        .filter(|k| !current_map.contains_key(*k))
-        .count();
+    let mut resolved: Vec<String> = previous
+        .iter()
+        .filter(|(key, _)| !current_map.contains_key(*key))
+        .map(|(_, (_, description))| description.clone())
+        .collect();
+    resolved.sort();
 
     (
         DeltaSummary {
             new_count,
             changed_count,
-            resolved_count,
+            resolved,
             persistent_count,
             critical_count,
         },
@@ -234,11 +269,11 @@ async fn look_up(records: Vec<ProcessData>, config: &Config) -> Result<Vec<Proce
 
 async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
-    display_phase("Networked process enumeration", PhaseStatus::Starting);
+    display_phase("Process enumeration", PhaseStatus::Starting);
     let process_list = get_process_list(args.test).await?;
     display_phase(
-        "Networked process enumeration",
-        PhaseStatus::Complete(process_list.len()),
+        "Process enumeration",
+        PhaseStatus::Complete(count_processes(&process_list)),
     );
 
     let unreadable = count_unreadable(&process_list);
@@ -257,7 +292,10 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         "Process anomaly detection (Hunt Evil)",
         PhaseStatus::Starting,
     );
-    let huntevil_list = run_huntevil_checks(process_list);
+    let mut huntevil_list = run_huntevil_checks(process_list);
+    if !args.all {
+        huntevil_list.retain(is_notable);
+    }
     let flagged_count = huntevil_list
         .iter()
         .filter(|p| !p.hunt_flags.is_empty())
@@ -321,13 +359,13 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
     let mut exports = Vec::new();
 
     if !args.no_json {
-        let json_path = PathBuf::from(format!("{}.json", base_filename));
+        let json_path = args.output_dir.join(format!("{}.json", base_filename));
         write_json_output(&final_list, &json_path)?;
         exports.push(("JSON", json_path.display().to_string(), final_list.len()));
     }
 
     if args.tsv {
-        let tsv_path = PathBuf::from(format!("{}.tsv", base_filename));
+        let tsv_path = args.output_dir.join(format!("{}.tsv", base_filename));
         write_tsv_output(&final_list, &tsv_path)?;
         exports.push(("TSV", tsv_path.display().to_string(), final_list.len()));
     }
@@ -387,6 +425,11 @@ async fn main() -> Result<()> {
         if strict_secret_hygiene {
             bail!("Strict secret hygiene check failed due to repo-local API key in patrolman.conf");
         }
+    }
+
+    // Checked before the scan, so that its results are not lost
+    if !args.no_json || args.tsv {
+        prepare_output_dir(&args.output_dir)?;
     }
 
     // Display banner
@@ -517,13 +560,34 @@ mod tests {
     }
 
     #[test]
+    fn output_folder_is_created_and_checked() {
+        let base = std::env::temp_dir().join(format!("patrolman_test_{}", std::process::id()));
+        let folder = base.join("a").join("b");
+        prepare_output_dir(&folder).unwrap();
+        prepare_output_dir(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        // Something in the way stands for a folder without write permission
+        let blocker = folder.join(format!("patrolman_{}.tmp", std::process::id()));
+        std::fs::create_dir(&blocker).unwrap();
+        let error = prepare_output_dir(&folder).unwrap_err().to_string();
+        assert!(error.starts_with("Could not create files"), "{error}");
+
+        let file = base.join("file");
+        std::fs::write(&file, "").unwrap();
+        let error = prepare_output_dir(&file).unwrap_err().to_string();
+        assert!(error.starts_with("Could not create the folder"), "{error}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn first_run_reports_every_record_as_new() {
         let current = [record(1, "192.0.2.1", 0), record(2, "192.0.2.2", 90)];
         let (delta, snapshot, changed) = compute_delta(&HashMap::new(), &current);
 
         assert_eq!(delta.new_count, 2);
         assert_eq!(delta.persistent_count, 0);
-        assert_eq!(delta.resolved_count, 0);
+        assert!(delta.resolved.is_empty());
         assert_eq!(delta.critical_count, 1);
         assert_eq!(snapshot.len(), 2);
         assert_eq!(changed.len(), 2);
@@ -550,7 +614,7 @@ mod tests {
 
         assert_eq!(delta.changed_count, 1);
         assert_eq!(delta.new_count, 1);
-        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.resolved.len(), 1);
         assert_eq!(delta.persistent_count, 1);
         assert!(changed.contains_key(&snapshot_key(&after[0])));
         assert!(changed.contains_key(&snapshot_key(&after[1])));
@@ -567,6 +631,20 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_process_is_new_even_with_the_same_id() {
+        let mut before = record(1, "-", 0);
+        before.protocol = "-".into();
+        before.started = 100;
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), std::slice::from_ref(&before));
+        let (delta, _, _) = compute_delta(&snapshot, std::slice::from_ref(&before));
+        assert_eq!((delta.new_count, delta.resolved.len()), (0, 0));
+        let mut after = before.clone();
+        after.started = 200;
+        let (delta, _, _) = compute_delta(&snapshot, &[after]);
+        assert_eq!((delta.new_count, delta.resolved.len()), (1, 1));
+    }
+
+    #[test]
     fn detects_new_and_closed_listening_ports_in_same_process() {
         let before = [listener(1, "TCP", 8080), listener(1, "TCP", 8081)];
         let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
@@ -574,7 +652,7 @@ mod tests {
         let (delta, _, changed) = compute_delta(&snapshot, &after);
 
         assert_eq!(delta.new_count, 1);
-        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.resolved.len(), 1);
         assert_eq!(delta.persistent_count, 1);
         assert_eq!(changed.len(), 1);
         assert!(changed.contains_key(&snapshot_key(&after[1])));
@@ -632,6 +710,33 @@ mod tests {
     }
 
     #[test]
+    fn resolved_records_are_described() {
+        let mut other = record(3, "2001:db8::1", 0);
+        other.rport = 443;
+        let first = [listener(1, "TCP", 4444), record(2, "9.9.9.9", 0), other];
+        let (_, previous, _) = compute_delta(&HashMap::new(), &first);
+        let (delta, _, _) = compute_delta(&previous, &first[1..2]);
+        assert_eq!(
+            delta.resolved,
+            [
+                "proc1.exe (PID 1) on local port 4444/TCP",
+                "proc3.exe (PID 3) to [2001:db8::1]:443",
+            ]
+        );
+    }
+
+    #[test]
+    fn processes_without_sockets_are_listed_if_flagged() {
+        let mut p = record(1, "-", 0);
+        assert!(is_notable(&p));
+        p.protocol = std::sync::Arc::from("-");
+        assert!(!is_notable(&p));
+        p.hunt_flags = vec!["flag".to_string()];
+        assert!(is_notable(&p));
+        assert_eq!(count_processes(&[p.clone(), p, record(2, "-", 0)]), 2);
+    }
+
+    #[test]
     fn reports_why_each_record_is_listed() {
         let (_, snapshot, _) = compute_delta(&HashMap::new(), &[record(1, "192.0.2.1", 0)]);
         let mut updated = record(1, "192.0.2.1", 60);
@@ -667,7 +772,7 @@ mod tests {
     /// Source, documentation and workflows stay plain ASCII: no emoji or typographic symbols
     #[test]
     fn repository_text_files_are_plain_ascii() {
-        fn collect(path: &std::path::Path, files: &mut Vec<PathBuf>) {
+        fn collect(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             if path.is_dir() {
                 for entry in std::fs::read_dir(path).unwrap() {
                     collect(&entry.unwrap().path(), files);

@@ -73,7 +73,8 @@ pub struct RunContext {
 pub struct DeltaSummary {
     pub new_count: usize,
     pub changed_count: usize,
-    pub resolved_count: usize,
+    /// Descriptions of the records that were there in the previous run and are gone now
+    pub resolved: Vec<String>,
     pub persistent_count: usize,
     pub critical_count: usize,
 }
@@ -171,7 +172,7 @@ fn intel_summary(p: &ProcessData) -> String {
 }
 
 /// Local port and protocol, e.g. `445/TCP`, or `-` for records without a socket.
-fn local_port_label(p: &ProcessData) -> String {
+pub fn local_port_label(p: &ProcessData) -> String {
     if p.lport == 0 {
         "-".to_string()
     } else {
@@ -203,13 +204,32 @@ pub fn display_delta_summary(delta: &DeltaSummary) {
         "[Delta]".bright_cyan().bold(),
         format!("new: {}", delta.new_count).bright_green(),
         format!("changed: {}", delta.changed_count).bright_yellow(),
-        format!("resolved: {}", delta.resolved_count).bright_blue(),
+        format!("resolved: {}", delta.resolved.len()).bright_blue(),
         format!(
             "persistent: {} | critical: {}",
             delta.persistent_count, delta.critical_count
         )
         .bright_black()
     );
+    for line in resolved_lines(&delta.resolved) {
+        println!("{}", line.bright_blue());
+    }
+}
+
+/// The most resolved records to list by name
+const MAX_RESOLVED: usize = 20;
+
+/// The lines that list the resolved records
+fn resolved_lines(resolved: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = resolved
+        .iter()
+        .take(MAX_RESOLVED)
+        .map(|record| format!("    resolved: {record}"))
+        .collect();
+    if resolved.len() > MAX_RESOLVED {
+        lines.push(format!("    and {} more", resolved.len() - MAX_RESOLVED));
+    }
+    lines
 }
 
 /// Display summary dashboard with key metrics
@@ -697,6 +717,17 @@ mod tests {
         fields.sort();
         columns.sort();
         assert_eq!(columns, fields);
+    }
+
+    #[test]
+    fn long_lists_of_resolved_records_are_cut() {
+        let records = |count| -> Vec<String> { (0..count).map(|n| format!("r{n}")).collect() };
+        assert_eq!(resolved_lines(&[]), Vec::<String>::new());
+        assert_eq!(resolved_lines(&records(1)), ["    resolved: r0"]);
+        assert_eq!(resolved_lines(&records(MAX_RESOLVED)).len(), MAX_RESOLVED);
+        let lines = resolved_lines(&records(MAX_RESOLVED + 5));
+        assert_eq!(lines.len(), MAX_RESOLVED + 1);
+        assert_eq!(lines[MAX_RESOLVED], "    and 5 more");
     }
 
     #[test]

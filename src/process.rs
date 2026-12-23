@@ -21,7 +21,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-use crate::types::{ProcessData, BLANK, INTERNED_TCP, INTERNED_UDP};
+use crate::types::{ProcessData, BLANK, INTERNED_BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
 ///
@@ -294,6 +294,12 @@ fn distinct(mut sockets: Vec<Socket>) -> Vec<Socket> {
     sockets
 }
 
+/// Whether a process that started at `start` cannot be the parent of one that started at `child`.
+/// The times are in seconds, and 0 if they could not be read.
+fn is_reused_id(start: u64, child: u64) -> bool {
+    child != 0 && start > child
+}
+
 /// Get the process name from PID using Windows API
 fn get_process_name_by_pid(pid: u32) -> String {
     if pid == 0 {
@@ -447,7 +453,7 @@ fn get_process_user(pid: u32) -> String {
     }
 }
 
-/// Get process list with network connections
+/// Get all processes, with one record for each socket and one for each process without sockets
 pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData>> {
     let mut system = System::new_all();
     system.refresh_all();
@@ -503,9 +509,18 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
 
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
+        // Windows gives the ID of a parent that has exited to new processes
+        let parent = process.parent().and_then(|pid| system.process(pid));
+        let parent_exited =
+            parent.is_some_and(|parent| is_reused_id(parent.start_time(), process.start_time()));
+
         // Use Windows API for accurate parent process name
-        let mut ppid_name = get_process_name_by_pid(parent_pid);
-        if ppid_name == BLANK {
+        let mut ppid_name = if parent_exited {
+            BLANK.to_string()
+        } else {
+            get_process_name_by_pid(parent_pid)
+        };
+        if ppid_name == BLANK && !parent_exited {
             // Protected processes cannot be opened, but the process list has their names
             if let Some(name) = pid_to_name.get(&parent_pid) {
                 ppid_name = name.clone();
@@ -522,18 +537,27 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             BLANK.to_string()
         };
 
-        for socket in sockets.get(&pid_u32).into_iter().flatten() {
+        let record = ProcessData {
+            pid: pid_u32,
+            pname,
+            ppid: parent_pid,
+            ppid_name,
+            ppath,
+            puser,
+            cmdline,
+            phash,
+            started: process.start_time(),
+            protocol: INTERNED_BLANK.clone(),
+            ..Default::default()
+        };
+        let Some(sockets) = sockets.get(&pid_u32) else {
+            process_list.push(record);
+            continue;
+        };
+        for socket in sockets {
             let lip = address_label(socket.lip, socket.interfaces.0);
             let rip = address_label(socket.rip, socket.interfaces.1);
             process_list.push(ProcessData {
-                pid: pid_u32,
-                pname: pname.clone(),
-                ppid: parent_pid,
-                ppid_name: ppid_name.clone(),
-                ppath: ppath.clone(),
-                puser: puser.clone(),
-                cmdline: cmdline.clone(),
-                phash: phash.clone(),
                 lip_type: Arc::from(get_ip_type(&lip)),
                 rip_type: Arc::from(get_ip_type(&rip)),
                 lip,
@@ -542,7 +566,7 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
                 rport: socket.rport,
                 protocol: socket.protocol.clone(),
                 state: socket.state.to_string(),
-                ..Default::default()
+                ..record.clone()
             });
         }
     }
@@ -743,6 +767,35 @@ mod tests {
             distinct(sockets),
             [socket(1, 5), socket(2, 5), socket(1, 6)]
         );
+    }
+
+    #[test]
+    fn a_parent_cannot_start_after_its_child() {
+        assert!(is_reused_id(101, 100));
+        assert!(!is_reused_id(100, 100));
+        assert!(!is_reused_id(99, 100));
+        assert!(!is_reused_id(0, 100));
+        assert!(!is_reused_id(100, 0));
+    }
+
+    #[tokio::test]
+    async fn processes_without_sockets_have_one_record() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let list = get_process_list(false).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        let list = list.unwrap();
+        let records: Vec<_> = list.iter().filter(|p| p.pid == child.id()).collect();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].has_socket());
+        assert_eq!(records[0].pname.to_lowercase(), "ping.exe");
+        assert_eq!(records[0].ppid, std::process::id());
+        assert_ne!(records[0].ppid_name, "-");
+        assert_eq!(records[0].remote_label(), "-");
     }
 
     #[test]

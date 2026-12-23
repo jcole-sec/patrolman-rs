@@ -1,4 +1,5 @@
 use clap::Parser;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -20,9 +21,22 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub tsv: bool,
 
+    /// Write the JSON and TSV files to this folder, which is created if needed
+    #[arg(
+        long,
+        value_name = "FOLDER",
+        default_value = ".",
+        hide_default_value = true
+    )]
+    pub output_dir: PathBuf,
+
     /// Enable console display output
     #[arg(short = 'd', long, default_value_t = false)]
     pub display: bool,
+
+    /// List all processes, not only those with network connections or anomalies
+    #[arg(short = 'a', long, default_value_t = false)]
+    pub all: bool,
 
     /// Filter results to public IP addresses only
     #[arg(short = 'p', long, default_value_t = false)]
