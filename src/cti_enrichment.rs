@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use log::debug;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
@@ -223,8 +224,20 @@ fn is_temporary(status: StatusCode) -> bool {
 
 /// The wait that a busy service asks for
 fn requested_wait(response: &Response) -> Option<Duration> {
-    let seconds = response.headers().get("Retry-After")?.to_str().ok()?;
-    Some(Duration::from_secs(seconds.trim().parse().ok()?))
+    let wanted = response.headers().get("Retry-After")?.to_str().ok()?;
+    parse_retry_after(wanted, Utc::now())
+}
+
+/// Read a number of seconds, or a time such as `Wed, 23 Dec 2026 07:28:00 GMT`
+fn parse_retry_after(wanted: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let wanted = wanted.trim();
+    if !wanted.is_empty() && wanted.bytes().all(|b| b.is_ascii_digit()) {
+        // A number that is too large for the type is certainly too long to wait
+        return Some(Duration::from_secs(wanted.parse().unwrap_or(u64::MAX)));
+    }
+    let time = DateTime::parse_from_rfc2822(wanted).ok()?;
+    // A time in the past means that it can be tried again now
+    Some((time.to_utc() - now).to_std().unwrap_or_default())
 }
 
 /// Send a request and return the JSON answer
@@ -671,6 +684,27 @@ mod tests {
         let lookups = ripe_with_retries(&url, 2, 3 * BATCH_SIZE).await;
         assert_eq!(lookups.failed.len(), 3 * BATCH_SIZE);
         assert_eq!(count.load(Ordering::SeqCst), (3 + 1 + 1) * BATCH_SIZE);
+    }
+
+    #[test]
+    fn requested_waits_are_understood() {
+        let now = DateTime::parse_from_rfc2822("Wed, 23 Dec 2026 07:28:00 GMT")
+            .unwrap()
+            .to_utc();
+        for (wanted, expected) in [
+            ("7", Some(7)),
+            (" 0 ", Some(0)),
+            ("99999999999999999999999", Some(u64::MAX)),
+            ("Wed, 23 Dec 2026 07:28:45 GMT", Some(45)),
+            ("Wed, 23 Dec 2026 07:27:00 GMT", Some(0)),
+            ("Thu, 24 Dec 2026 07:28:00 GMT", Some(86_400)),
+            ("", None),
+            ("-1", None),
+            ("soon", None),
+        ] {
+            let wait = parse_retry_after(wanted, now);
+            assert_eq!(wait, expected.map(Duration::from_secs), "{wanted}");
+        }
     }
 
     #[test]
