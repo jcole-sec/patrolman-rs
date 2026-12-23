@@ -169,6 +169,15 @@ fn intel_summary(p: &ProcessData) -> String {
     }
 }
 
+/// Local port and protocol, e.g. `445/TCP`, or `-` for records without a socket.
+fn local_port_label(p: &ProcessData) -> String {
+    if p.lport == 0 {
+        "-".to_string()
+    } else {
+        format!("{}/{}", p.lport, p.protocol)
+    }
+}
+
 pub fn display_run_header(context: &RunContext) {
     let time_str = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let run_label = if context.is_continuous {
@@ -298,12 +307,13 @@ pub fn display_top_risks(process_list: &[ProcessData], limit: usize) {
         let band_label = colorize_for_console(pdata.risk_score, band);
         let remote = format!("{}:{}", pdata.rip, pdata.rport);
         println!(
-            "  {} [{}|{}] {} (PID {}) remote={} intel={} flag={}",
+            "  {} [{}|{}] {} (PID {}) local={} remote={} intel={} flag={}",
             "►".bright_red(),
             score_label,
             band_label,
             truncate_with_ellipsis(&pdata.pname, 28).bright_white(),
             pdata.pid,
+            local_port_label(pdata).bright_black(),
             truncate_with_ellipsis(&remote, 22).bright_black(),
             intel_summary(pdata).bright_black(),
             key_flag(pdata).yellow()
@@ -409,14 +419,11 @@ pub fn display_threats(process_list: &[ProcessData]) {
     println!();
 }
 
-/// Display results in a formatted table with color-coded threat levels
-pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
+/// Build the results table, highest risk first, using fewer columns on narrow terminals
+fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
     let mut sorted = process_list.to_vec();
     sorted.sort_by(|a, b| b.risk_score.cmp(&a.risk_score).then(a.pid.cmp(&b.pid)));
 
-    let term_width = terminal_size::terminal_size()
-        .map(|(w, _)| w.0 as u16)
-        .unwrap_or(120);
     let compact = term_width < 105;
 
     let mut table = Table::new();
@@ -434,6 +441,9 @@ pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
             Cell::new("Band")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold),
+            Cell::new("Local Port")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
             Cell::new("Remote")
@@ -454,6 +464,7 @@ pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
                 Cell::new(truncate_with_ellipsis(&pdata.pname, 28)),
                 Cell::new(pdata.risk_score.to_string()),
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
+                Cell::new(local_port_label(pdata)),
                 Cell::new(truncate_with_ellipsis(
                     &format!("{}:{}", pdata.rip, pdata.rport),
                     26,
@@ -477,6 +488,9 @@ pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
             Cell::new("User")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
+            Cell::new("Local Port")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold),
             Cell::new("Remote")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
@@ -496,6 +510,7 @@ pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
                 Cell::new(pdata.risk_score.to_string()),
                 Cell::new(risk_band(pdata.risk_score)).fg(band_color),
                 Cell::new(truncate_with_ellipsis(&pdata.puser, 22)),
+                Cell::new(local_port_label(pdata)),
                 Cell::new(truncate_with_ellipsis(
                     &format!("{}:{}", pdata.rip, pdata.rport),
                     30,
@@ -506,10 +521,19 @@ pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
         }
     }
 
-    println!("{}", "[All Records]".bright_cyan().bold());
-    println!("{}", table);
+    table
+}
 
-    if sorted.len() > 10 {
+/// Display results in a formatted table with color-coded threat levels
+pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
+    let term_width = terminal_size::terminal_size()
+        .map(|(w, _)| w.0)
+        .unwrap_or(120);
+
+    println!("{}", "[All Records]".bright_cyan().bold());
+    println!("{}", build_results_table(process_list, term_width));
+
+    if process_list.len() > 10 {
         println!(
             "{}",
             format!("[i] Showing all records (top {} shown separately above)", 10).bright_black()
@@ -583,4 +607,42 @@ pub fn write_tsv_output<P: AsRef<Path>>(process_list: &[ProcessData], path: P) -
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listener() -> ProcessData {
+        ProcessData {
+            pid: 42,
+            pname: "svc.exe".to_string(),
+            lport: 4444,
+            rip: "0.0.0.0".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn local_port_label_includes_protocol() {
+        assert_eq!(local_port_label(&listener()), "4444/TCP");
+    }
+
+    #[test]
+    fn local_port_label_is_blank_without_a_socket() {
+        assert_eq!(local_port_label(&ProcessData::default()), "-");
+    }
+
+    #[test]
+    fn results_table_shows_local_port_at_both_widths() {
+        for width in [80, 160] {
+            let table = build_results_table(&[listener()], width);
+            let rendered = table.to_string();
+            let header_count = table.header().map(|h| h.cell_iter().count());
+            let row_count = table.row(0).map(|r| r.cell_iter().count());
+
+            assert!(rendered.contains("4444/TCP"), "width {width}:\n{rendered}");
+            assert_eq!(header_count, row_count, "width {width}");
+        }
+    }
 }
