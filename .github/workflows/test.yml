@@ -41,8 +41,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Clippy
-        run: rustup component add clippy
+      - name: Install Clippy and rustfmt
+        run: rustup component add clippy rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
 
       # Style warnings are reported but do not fail the job
       - name: Run Clippy

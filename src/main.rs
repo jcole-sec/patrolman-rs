@@ -9,8 +9,8 @@ mod types;
 use anyhow::{bail, Result};
 use chrono::Local;
 use colored::*;
-use std::path::PathBuf;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use args::Args;
@@ -18,8 +18,8 @@ use config::Config;
 use cti_enrichment::run_cti_lookups;
 use display::{
     display_banner, display_delta_summary, display_phase, display_results, display_run_header,
-    display_summary, display_threats, display_top_risks, DeltaSummary, RunContext,
-    write_json_output, write_tsv_output, PhaseStatus,
+    display_summary, display_threats, display_top_risks, write_json_output, write_tsv_output,
+    DeltaSummary, PhaseStatus, RunContext,
 };
 use huntevil::run_huntevil_checks;
 use process::get_process_list;
@@ -418,7 +418,11 @@ async fn main() -> Result<()> {
                 |p: &ProcessData| changes.get(&snapshot_key(p)).cloned().unwrap_or_default();
             display_results(
                 &display_rows,
-                if show_deltas { Some(&change_label) } else { None },
+                if show_deltas {
+                    Some(&change_label)
+                } else {
+                    None
+                },
             )?;
         }
 
@@ -428,7 +432,10 @@ async fn main() -> Result<()> {
 
         if let Some(limit) = max_duration {
             if start_time.elapsed() >= limit {
-                println!("{}", "[✓] Continuous mode duration reached. Exiting.".green());
+                println!(
+                    "{}",
+                    "[✓] Continuous mode duration reached. Exiting.".green()
+                );
                 break;
             }
         }
@@ -568,10 +575,7 @@ mod tests {
         let (delta, _, changed) = compute_delta(&snapshot, &[after]);
 
         assert_eq!(delta.changed_count, 1);
-        assert_eq!(
-            changed.values().collect::<Vec<_>>(),
-            vec!["user changed"]
-        );
+        assert_eq!(changed.values().collect::<Vec<_>>(), vec!["user changed"]);
     }
 
     #[test]
