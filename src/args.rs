@@ -39,6 +39,10 @@ pub struct Args {
     /// Stop continuous mode after N minutes (0 = run until interrupted)
     #[arg(long, default_value_t = 0)]
     pub duration: u64,
+
+    /// In continuous mode, print only records that are new or changed since previous run
+    #[arg(long, default_value_t = false)]
+    pub only_deltas: bool,
 }
 
 impl Args {

@@ -10,13 +10,15 @@ use anyhow::{bail, Result};
 use chrono::Local;
 use colored::*;
 use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use args::Args;
 use config::Config;
 use cti_enrichment::run_cti_lookups;
 use display::{
-    display_banner, display_phase, display_results, display_summary, display_threats,
+    display_banner, display_delta_summary, display_phase, display_results, display_run_header,
+    display_summary, display_threats, display_top_risks, DeltaSummary, RunContext,
     write_json_output, write_tsv_output, PhaseStatus,
 };
 use huntevil::run_huntevil_checks;
@@ -50,7 +52,76 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
-async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> {
+fn snapshot_key(p: &ProcessData) -> String {
+    format!("{}|{}|{}|{}", p.pid, p.pname, p.rip, p.rport)
+}
+
+fn process_signature(p: &ProcessData) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        p.risk_score,
+        p.hunt_flags.join("|"),
+        p.hash_cti_malware,
+        p.hash_mb_signature,
+        p.rip_cti_malware,
+        p.ppath
+    )
+}
+
+fn compute_delta(
+    previous: &HashMap<String, String>,
+    current: &[ProcessData],
+) -> (DeltaSummary, HashMap<String, String>, HashSet<String>) {
+    let mut current_map = HashMap::new();
+    let mut changed_keys = HashSet::new();
+    let mut new_count = 0usize;
+    let mut changed_count = 0usize;
+    let mut persistent_count = 0usize;
+    let mut critical_count = 0usize;
+
+    for p in current {
+        let key = snapshot_key(p);
+        let signature = process_signature(p);
+        if p.risk_score >= 80 {
+            critical_count += 1;
+        }
+
+        match previous.get(&key) {
+            None => {
+                new_count += 1;
+                changed_keys.insert(key.clone());
+            }
+            Some(prev_signature) => {
+                persistent_count += 1;
+                if prev_signature != &signature {
+                    changed_count += 1;
+                    changed_keys.insert(key.clone());
+                }
+            }
+        }
+
+        current_map.insert(key, signature);
+    }
+
+    let resolved_count = previous
+        .keys()
+        .filter(|k| !current_map.contains_key(*k))
+        .count();
+
+    (
+        DeltaSummary {
+            new_count,
+            changed_count,
+            resolved_count,
+            persistent_count,
+            critical_count,
+        },
+        current_map,
+        changed_keys,
+    )
+}
+
+async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
     display_phase("Networked process enumeration", PhaseStatus::Starting);
     let process_list = get_process_list(args.test).await?;
@@ -144,19 +215,6 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> 
     let timestamp = Local::now().format("%Y%m%d.%H%M%S");
     let base_filename = format!("patrolman_{}_{}", hostname, timestamp);
 
-    // Display summary dashboard before output
-    if args.display {
-        display_summary(
-            &final_list,
-            &hostname,
-            unique_hashes,
-            unique_ips,
-            dedup_savings,
-        );
-        display_threats(&final_list);
-        display_results(&final_list)?;
-    }
-
     // Write output based on flags with enhanced export banner
     let mut exports = Vec::new();
 
@@ -191,7 +249,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<Vec<ProcessData>> 
         }
     }
 
-    Ok(final_list)
+    Ok((final_list, dedup_savings))
 }
 
 #[tokio::main]
@@ -246,12 +304,58 @@ async fn main() -> Result<()> {
     };
 
     let mut run_number = 1u64;
+    let mut previous_snapshot: HashMap<String, String> = HashMap::new();
     loop {
-        if args.interval > 0 {
-            println!("\n{} {}", "[Run]".bright_cyan().bold(), run_number);
-        }
+        let (final_list, dedup_savings) = execute_scan(&args, &config).await?;
 
-        let _ = execute_scan(&args, &config).await?;
+        let (delta_summary, next_snapshot, changed_keys) = compute_delta(&previous_snapshot, &final_list);
+        previous_snapshot = next_snapshot;
+
+        if args.display {
+            let hostname = hostname::get()
+                .unwrap_or_else(|_| std::ffi::OsString::from("unknown"))
+                .to_string_lossy()
+                .to_string();
+
+            let run_context = RunContext {
+                hostname,
+                run_number,
+                total_records: final_list.len(),
+                is_continuous: args.interval > 0,
+            };
+            display_run_header(&run_context);
+            if args.interval > 0 {
+                display_delta_summary(&delta_summary);
+            }
+
+            let unique_hashes = final_list
+                .iter()
+                .filter(|p| p.phash != "-")
+                .map(|p| p.phash.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+            let unique_ips = final_list
+                .iter()
+                .filter(|p| p.rip != "-" && p.rip != "0.0.0.0")
+                .map(|p| p.rip.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+
+            let display_rows: Vec<ProcessData> = if args.only_deltas && args.interval > 0 {
+                final_list
+                    .iter()
+                    .filter(|p| changed_keys.contains(&snapshot_key(p)))
+                    .cloned()
+                    .collect()
+            } else {
+                final_list.clone()
+            };
+
+            display_summary(&display_rows, unique_hashes, unique_ips, dedup_savings);
+            display_top_risks(&display_rows, 10);
+            display_threats(&display_rows);
+            display_results(&display_rows)?;
+        }
 
         if args.interval == 0 {
             break;
@@ -285,4 +389,60 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(pid: u32, rip: &str, risk_score: u8) -> ProcessData {
+        ProcessData {
+            pid,
+            pname: format!("proc{pid}.exe"),
+            rip: rip.to_string(),
+            rport: 443,
+            risk_score,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn first_run_reports_every_record_as_new() {
+        let current = [record(1, "192.0.2.1", 0), record(2, "192.0.2.2", 90)];
+        let (delta, snapshot, changed) = compute_delta(&HashMap::new(), &current);
+
+        assert_eq!(delta.new_count, 2);
+        assert_eq!(delta.persistent_count, 0);
+        assert_eq!(delta.resolved_count, 0);
+        assert_eq!(delta.critical_count, 1);
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(changed.len(), 2);
+    }
+
+    #[test]
+    fn identical_run_reports_no_changes() {
+        let current = [record(1, "192.0.2.1", 0)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &current);
+        let (delta, _, changed) = compute_delta(&snapshot, &current);
+
+        assert_eq!(delta.new_count, 0);
+        assert_eq!(delta.changed_count, 0);
+        assert_eq!(delta.persistent_count, 1);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn detects_changed_new_and_resolved_records() {
+        let before = [record(1, "192.0.2.1", 0), record(2, "192.0.2.2", 0)];
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &before);
+        let after = [record(1, "192.0.2.1", 60), record(3, "192.0.2.3", 0)];
+        let (delta, _, changed) = compute_delta(&snapshot, &after);
+
+        assert_eq!(delta.changed_count, 1);
+        assert_eq!(delta.new_count, 1);
+        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.persistent_count, 1);
+        assert!(changed.contains(&snapshot_key(&after[0])));
+        assert!(changed.contains(&snapshot_key(&after[1])));
+    }
 }
