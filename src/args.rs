@@ -24,6 +24,10 @@ pub struct Args {
     #[arg(short = 'p', long, default_value_t = false)]
     pub public: bool,
 
+    /// Do not send hashes and IP addresses to the lookup services
+    #[arg(long, default_value_t = false)]
+    pub no_lookup: bool,
+
     /// Enable debug logging
     #[arg(long, default_value_t = false)]
     pub debug: bool,

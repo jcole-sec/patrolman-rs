@@ -220,7 +220,7 @@ Patrolman checks for API keys in this order:
 2. **Configuration file** (`patrolman.conf`)
 3. **None** - Running in limited mode (RIPE lookups only)
 
-**Note**: Without an API key, RIPE lookups still work (public geolocation data), but ThreatFox/MalwareBazaar checks will be skipped.
+**Note**: Without an API key, RIPE lookups still work (public geolocation data), but ThreatFox/MalwareBazaar checks will be skipped. Use `--no-lookup` if the public IP addresses that your processes are connected to should not be sent to RIPE.
 
 
 ## Usage
@@ -242,6 +242,9 @@ Run as administrator (required for additional data, such as user enumeration for
 
 # Include synthetic test data for validation
 .\patrolman.exe --test --display
+
+# Do not contact the lookup services
+.\patrolman.exe --no-lookup --display
 
 # Enable debug logging
 .\patrolman.exe --debug
@@ -267,6 +270,7 @@ Options:
       --tsv        Enable TSV (tab-separated) output
   -d, --display    Enable console display output
   -p, --public     Filter results to public IP addresses only
+      --no-lookup  Do not send hashes and IP addresses to the lookup services
       --debug      Enable debug logging
       --test       Insert synthetic test data for validation
       --interval   Repeat scans every N seconds (0 = run once)
@@ -368,7 +372,9 @@ Command with display output:
 [+] Networked process enumeration (3 items)
 [*] Process anomaly detection (Hunt Evil)
 [+] Process anomaly detection (3 items)
-[-] CTI enrichment [No API key]
+[*] Cyber Threat Intelligence enrichment
+[+] CTI enrichment (RIPE) (3 items)
+[-] CTI enrichment (ThreatFox + MalwareBazaar) [No API key]
 
 [+] Results exported:
     JSON: patrolman_HOSTNAME_20261223.134859.json (3 processes)

@@ -179,6 +179,43 @@ fn compute_delta(
     )
 }
 
+/// Look up the hashes and public IPs of all records and show the progress
+async fn look_up(records: Vec<ProcessData>, config: &Config) -> Result<Vec<ProcessData>> {
+    display_phase(
+        "Cyber Threat Intelligence enrichment",
+        PhaseStatus::Starting,
+    );
+    let (enriched, problems) = run_cti_lookups(records, config).await?;
+    for problem in problems {
+        println!("{}", format!("[!] {problem}").yellow());
+    }
+
+    // RIPE needs no API key
+    if config.threatfox_api_key.is_none() {
+        let looked_up = enriched.iter().filter(|p| p.rip_cidr != "-").count();
+        display_phase("CTI enrichment (RIPE)", PhaseStatus::Complete(looked_up));
+        display_phase(
+            "CTI enrichment (ThreatFox + MalwareBazaar)",
+            PhaseStatus::Skipped("No API key"),
+        );
+        return Ok(enriched);
+    }
+
+    let threat_count = enriched
+        .iter()
+        .filter(|p| {
+            (p.hash_cti_malware != "-" && !p.hash_cti_malware.is_empty())
+                || (p.hash_mb_file_type != "-" && !p.hash_mb_file_type.is_empty())
+                || (p.rip_cti_malware != "-" && !p.rip_cti_malware.is_empty())
+        })
+        .count();
+    display_phase(
+        "CTI enrichment (ThreatFox + MalwareBazaar + RIPE)",
+        PhaseStatus::Complete(threat_count),
+    );
+    Ok(enriched)
+}
+
 async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
     display_phase("Networked process enumeration", PhaseStatus::Starting);
@@ -211,31 +248,11 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         .count();
 
     // Phase 3: CTI enrichment
-    let enriched_list = if config.threatfox_api_key.is_some() {
-        display_phase(
-            "Cyber Threat Intelligence enrichment",
-            PhaseStatus::Starting,
-        );
-        let (result, problems) = run_cti_lookups(huntevil_list, config).await?;
-        for problem in problems {
-            println!("{}", format!("[!] {problem}").yellow());
-        }
-        let threat_count = result
-            .iter()
-            .filter(|p| {
-                (p.hash_cti_malware != "-" && !p.hash_cti_malware.is_empty())
-                    || (p.hash_mb_file_type != "-" && !p.hash_mb_file_type.is_empty())
-                    || (p.rip_cti_malware != "-" && !p.rip_cti_malware.is_empty())
-            })
-            .count();
-        display_phase(
-            "CTI enrichment (ThreatFox + MalwareBazaar + RIPE)",
-            PhaseStatus::Complete(threat_count),
-        );
-        result
-    } else {
-        display_phase("CTI enrichment", PhaseStatus::Skipped("No API key"));
+    let enriched_list = if args.no_lookup {
+        display_phase("CTI enrichment", PhaseStatus::Skipped("Turned off"));
         huntevil_list
+    } else {
+        look_up(huntevil_list, config).await?
     };
 
     // Calculate deduplication savings (estimate unique hashes and IPs)
