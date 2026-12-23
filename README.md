@@ -119,7 +119,7 @@ Each process record now includes a normalized `risk_score` (`0-100`) based on:
 
 ### Prerequisites
 
-- **Rust toolchain** (1.70+): Install from [rust-lang.org](https://www.rust-lang.org/tools/install)
+- **Rust toolchain** (1.88+): Install from [rust-lang.org](https://www.rust-lang.org/tools/install)
 - **Windows SDK** (for Windows API access)
 - **Administrator privileges** (required for full process enumeration)
 
