@@ -419,8 +419,22 @@ pub fn display_threats(process_list: &[ProcessData]) {
     println!();
 }
 
-/// Build the results table, highest risk first, using fewer columns on narrow terminals
-fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
+fn change_header() -> Cell {
+    Cell::new("Change")
+        .fg(Color::Cyan)
+        .add_attribute(Attribute::Bold)
+}
+
+/// Returns the reason a record is listed when only new or changed records are shown
+pub type ChangeLabel<'a> = &'a dyn Fn(&ProcessData) -> String;
+
+/// Build the results table, highest risk first, using fewer columns on narrow terminals.
+/// A "Change" column is included when `change_label` is given.
+fn build_results_table(
+    process_list: &[ProcessData],
+    term_width: u16,
+    change_label: Option<ChangeLabel>,
+) -> Table {
     let mut sorted = process_list.to_vec();
     sorted.sort_by(|a, b| b.risk_score.cmp(&a.risk_score).then(a.pid.cmp(&b.pid)));
 
@@ -432,7 +446,7 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
     table.set_content_arrangement(ContentArrangement::Dynamic);
 
     if compact {
-        table.set_header(vec![
+        let mut header = vec![
             Cell::new("PID").fg(Color::Cyan).add_attribute(Attribute::Bold),
             Cell::new("Process")
                 .fg(Color::Cyan)
@@ -455,11 +469,15 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
             Cell::new("Key Flag")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
-        ]);
+        ];
+        if change_label.is_some() {
+            header.insert(2, change_header());
+        }
+        table.set_header(header);
 
         for pdata in &sorted {
             let band_color = risk_band_color(pdata.risk_score);
-            table.add_row(vec![
+            let mut row = vec![
                 Cell::new(pdata.pid.to_string()),
                 Cell::new(truncate_with_ellipsis(&pdata.pname, 28)),
                 Cell::new(pdata.risk_score.to_string()),
@@ -471,10 +489,14 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
                 )),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
-            ]);
+            ];
+            if let Some(label) = change_label {
+                row.insert(2, Cell::new(label(pdata)));
+            }
+            table.add_row(row);
         }
     } else {
-        table.set_header(vec![
+        let mut header = vec![
             Cell::new("PID").fg(Color::Cyan).add_attribute(Attribute::Bold),
             Cell::new("Process")
                 .fg(Color::Cyan)
@@ -500,11 +522,15 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
             Cell::new("Key Flag")
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
-        ]);
+        ];
+        if change_label.is_some() {
+            header.insert(2, change_header());
+        }
+        table.set_header(header);
 
         for pdata in &sorted {
             let band_color = risk_band_color(pdata.risk_score);
-            table.add_row(vec![
+            let mut row = vec![
                 Cell::new(pdata.pid.to_string()),
                 Cell::new(truncate_with_ellipsis(&pdata.pname, 42)),
                 Cell::new(pdata.risk_score.to_string()),
@@ -517,7 +543,11 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
                 )),
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
-            ]);
+            ];
+            if let Some(label) = change_label {
+                row.insert(2, Cell::new(label(pdata)));
+            }
+            table.add_row(row);
         }
     }
 
@@ -525,13 +555,19 @@ fn build_results_table(process_list: &[ProcessData], term_width: u16) -> Table {
 }
 
 /// Display results in a formatted table with color-coded threat levels
-pub fn display_results(process_list: &[ProcessData]) -> Result<()> {
+pub fn display_results(
+    process_list: &[ProcessData],
+    change_label: Option<ChangeLabel>,
+) -> Result<()> {
     let term_width = terminal_size::terminal_size()
         .map(|(w, _)| w.0)
         .unwrap_or(120);
 
     println!("{}", "[All Records]".bright_cyan().bold());
-    println!("{}", build_results_table(process_list, term_width));
+    println!(
+        "{}",
+        build_results_table(process_list, term_width, change_label)
+    );
 
     if process_list.len() > 10 {
         println!(
@@ -636,13 +672,34 @@ mod tests {
     #[test]
     fn results_table_shows_local_port_at_both_widths() {
         for width in [80, 160] {
-            let table = build_results_table(&[listener()], width);
+            let table = build_results_table(&[listener()], width, None);
             let rendered = table.to_string();
             let header_count = table.header().map(|h| h.cell_iter().count());
             let row_count = table.row(0).map(|r| r.cell_iter().count());
 
             assert!(rendered.contains("4444/TCP"), "width {width}:\n{rendered}");
             assert_eq!(header_count, row_count, "width {width}");
+        }
+    }
+
+    #[test]
+    fn results_table_shows_change_reason_only_when_given() {
+        let label = |_: &ProcessData| "user changed".to_string();
+        for width in [80, 160] {
+            let with = build_results_table(&[listener()], width, Some(&label));
+            let without = build_results_table(&[listener()], width, None);
+            println!("{with}");
+            let columns = |t: &Table| t.row(0).map(|r| r.cell_iter().count());
+
+            assert_eq!(
+                with.header().map(|h| h.cell_iter().count()),
+                columns(&with)
+            );
+            assert_eq!(columns(&with), columns(&without).map(|n| n + 1));
+            assert_eq!(
+                with.row(0).and_then(|r| r.cell_iter().nth(2)).map(Cell::content),
+                Some("user changed".to_string())
+            );
         }
     }
 }

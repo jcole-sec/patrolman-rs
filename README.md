@@ -86,7 +86,7 @@ Patrolman can run once (default) or continuously on an interval:
 
 - `--interval <seconds>`: repeats scans every N seconds
 - `--duration <minutes>`: optional cap for continuous mode (`0` = run until interrupted)
-- `--only-deltas`: in continuous mode, display only new/changed records compared with the previous run
+- `--only-deltas`: in continuous mode, display only new/changed records compared with the previous run, with a "Change" column giving the reason (for example `new` or `user changed`)
 
 When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`.
 
