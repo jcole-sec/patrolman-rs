@@ -320,7 +320,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
     // Write output based on flags with enhanced export banner
     let mut exports = Vec::new();
 
-    if args.json {
+    if !args.no_json {
         let json_path = PathBuf::from(format!("{}.json", base_filename));
         write_json_output(&final_list, &json_path)?;
         exports.push(("JSON", json_path.display().to_string(), final_list.len()));

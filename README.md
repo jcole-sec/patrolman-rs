@@ -82,7 +82,7 @@ If lookups fail, for example because the API key is wrong or a service is busy, 
 
 ### Output Formats
 
-Tool output defaults to JSON, but also supports TSV and an interactive triage-first console display with risk bands, top-risk ranking, evidence-focused detections, and adaptive width-aware tables.
+Tool output defaults to a JSON file for every scan (turn it off with `--no-json`), but also supports TSV and an interactive triage-first console display with risk bands, top-risk ranking, evidence-focused detections, and adaptive width-aware tables.
 
 ### Continuous Scan Mode
 
@@ -260,6 +260,9 @@ Run as administrator (required for additional data, such as user enumeration for
 # Continuous scanning with quiet delta-focused display
 .\patrolman.exe --interval 30 --display --only-deltas
 
+# Continuous scanning on the screen only, without writing a file for every scan
+.\patrolman.exe --interval 30 --display --no-json
+
 # Combine options
 .\patrolman.exe --display --tsv --public --debug
 ```
@@ -268,7 +271,8 @@ Run as administrator (required for additional data, such as user enumeration for
 
 ```
 Options:
-      --json       Enable JSON output (default: true)
+      --json       Write a JSON file (this is the default)
+      --no-json    Do not write a JSON file
       --tsv        Enable TSV (tab-separated) output
   -d, --display    Enable console display output
   -p, --public     Filter results to public IP addresses only
