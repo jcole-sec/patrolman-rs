@@ -516,6 +516,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
     let mut system = System::new_all();
     system.refresh_all();
 
+    // Read before anything slow is done, so that hardly any process can exit in between
+    let start_times: HashMap<Pid, u64> = system
+        .processes()
+        .iter()
+        .map(|(pid, process)| (*pid, get_listed_start_time(process)))
+        .collect();
+
     let process_count = system.processes().len();
 
     // Pre-allocate with capacity for better performance
@@ -563,15 +570,16 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let started = get_listed_start_time(process);
+        let started = start_times[pid];
         // The ID 4 is never reused, but System can have a later start time than its first children
         let child_start = if parent_pid == 4 { 0 } else { started };
         let mut ppid_name = get_parent_name(parent_pid, child_start);
         if ppid_name == BLANK {
             // Protected processes cannot be opened, but the process list has their names
+            let parent_pid = Pid::from_u32(parent_pid);
             if let Some(parent) = system
-                .process(Pid::from_u32(parent_pid))
-                .filter(|parent| !is_reused_id(get_listed_start_time(parent), child_start))
+                .process(parent_pid)
+                .filter(|_| !is_reused_id(start_times[&parent_pid], child_start))
             {
                 ppid_name = parent.name().to_string_lossy().to_string();
             }
