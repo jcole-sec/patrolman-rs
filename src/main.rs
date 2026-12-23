@@ -21,7 +21,7 @@ use display::{
     display_summary, display_threats, display_top_risks, write_json_output, write_tsv_output,
     DeltaSummary, PhaseStatus, RunContext,
 };
-use huntevil::run_huntevil_checks;
+use huntevil::{is_known, run_huntevil_checks};
 use process::get_process_list;
 use types::ProcessData;
 
@@ -52,6 +52,16 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
+/// The number of processes whose path or user could not be read. The kernel has no path.
+fn count_unreadable(records: &[ProcessData]) -> usize {
+    records
+        .iter()
+        .filter(|p| p.pid > 4 && !(is_known(&p.ppath) && is_known(&p.puser)))
+        .map(|p| p.pid)
+        .collect::<HashSet<_>>()
+        .len()
+}
+
 /// Identity of a record across runs.
 ///
 /// Sockets without a remote peer (TCP listeners and all UDP sockets) are keyed by their
@@ -76,6 +86,7 @@ struct RecordState {
     hash_cti_malware: String,
     hash_mb_signature: String,
     rip_cti_malware: String,
+    failed_lookups: Vec<String>,
     path: String,
     user: String,
 }
@@ -88,6 +99,7 @@ impl RecordState {
             hash_cti_malware: p.hash_cti_malware.clone(),
             hash_mb_signature: p.hash_mb_signature.clone(),
             rip_cti_malware: p.rip_cti_malware.clone(),
+            failed_lookups: p.failed_lookups.clone(),
             path: p.ppath.clone(),
             user: p.puser.clone(),
         }
@@ -106,6 +118,10 @@ impl RecordState {
                     || self.hash_mb_signature != previous.hash_mb_signature,
             ),
             ("IP intel", self.rip_cti_malware != previous.rip_cti_malware),
+            (
+                "failed lookups",
+                self.failed_lookups != previous.failed_lookups,
+            ),
         ];
         let changed: Vec<&str> = fields
             .iter()
@@ -187,6 +203,17 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         "Networked process enumeration",
         PhaseStatus::Complete(process_list.len()),
     );
+
+    let unreadable = count_unreadable(&process_list);
+    if unreadable > 0 {
+        println!(
+            "{}",
+            format!(
+                "[!] The path or user of {unreadable} processes could not be read, so they are only partly checked. Run as administrator to check them fully."
+            )
+            .yellow()
+        );
+    }
 
     // Phase 2: Hunt Evil detection
     display_phase(
@@ -576,6 +603,21 @@ mod tests {
     }
 
     #[test]
+    fn reports_when_lookups_start_or_stop_failing() {
+        let known = record(1, "8.8.8.8", 0);
+        let mut unknown = known.clone();
+        unknown.failed_lookups = vec!["RIPE".to_string()];
+        for (before, after) in [(&known, &unknown), (&unknown, &known)] {
+            let (_, previous, _) = compute_delta(&HashMap::new(), std::slice::from_ref(before));
+            let (_, _, changed) = compute_delta(&previous, std::slice::from_ref(after));
+            assert_eq!(
+                changed.values().collect::<Vec<_>>(),
+                vec!["failed lookups changed"]
+            );
+        }
+    }
+
+    #[test]
     fn reports_why_each_record_is_listed() {
         let (_, snapshot, _) = compute_delta(&HashMap::new(), &[record(1, "192.0.2.1", 0)]);
         let mut updated = record(1, "192.0.2.1", 60);
@@ -589,6 +631,23 @@ mod tests {
             "risk, flags, IP intel changed"
         );
         assert_eq!(changes[&snapshot_key(&after[1])], "new");
+    }
+
+    #[test]
+    fn counts_processes_with_unreadable_details_once() {
+        let known = ProcessData {
+            ppath: "C:\\app.exe".to_string(),
+            puser: "WORKSTATION\\user".to_string(),
+            ..record(100, "203.0.113.5", 10)
+        };
+        let no_user = ProcessData {
+            pid: 101,
+            puser: "-".to_string(),
+            ..known.clone()
+        };
+        let kernel = record(4, "0.0.0.0", 0);
+        assert_eq!(count_unreadable(&[known, kernel]), 0);
+        assert_eq!(count_unreadable(&[no_user.clone(), no_user]), 1);
     }
 
     /// Source, documentation and workflows stay plain ASCII: no emoji or typographic symbols

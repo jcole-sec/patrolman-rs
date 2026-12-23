@@ -22,6 +22,8 @@ use windows::Win32::System::Threading::{
 use crate::types::{ProcessData, BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
+///
+/// Listening ports and UDP sockets have the remote address 0.0.0.0, which is UNSPECIFIED.
 pub fn get_ip_type(ip: &str) -> String {
     if ip == BLANK || ip.is_empty() {
         return BLANK.to_string();
@@ -30,7 +32,10 @@ pub fn get_ip_type(ip: &str) -> String {
     if let Ok(addr) = ip.parse::<IpAddr>() {
         match addr {
             IpAddr::V4(ipv4) => {
-                if ipv4.is_loopback() {
+                let [first, second, ..] = ipv4.octets();
+                if ipv4.is_unspecified() {
+                    "UNSPECIFIED".to_string()
+                } else if ipv4.is_loopback() {
                     "LOOPBACK".to_string()
                 } else if ipv4.is_private() {
                     "PRIVATE".to_string()
@@ -38,12 +43,19 @@ pub fn get_ip_type(ip: &str) -> String {
                     "LINK_LOCAL".to_string()
                 } else if ipv4.is_multicast() {
                     "MULTICAST".to_string()
+                } else if ipv4.is_broadcast() {
+                    "BROADCAST".to_string()
+                } else if first == 100 && (64..128).contains(&second) {
+                    // Used between a provider and its customers, not on the internet
+                    "SHARED".to_string()
                 } else {
                     "PUBLIC".to_string()
                 }
             }
             IpAddr::V6(ipv6) => {
-                if ipv6.is_loopback() {
+                if ipv6.is_unspecified() {
+                    "UNSPECIFIED".to_string()
+                } else if ipv6.is_loopback() {
                     "LOOPBACK".to_string()
                 } else if ipv6.is_multicast() {
                     "MULTICAST".to_string()
@@ -246,6 +258,9 @@ fn get_process_name_by_pid(pid: u32) -> String {
     }
 }
 
+/// The security identifier of the local system account, the same on every computer
+const SYSTEM_SID: &str = "S-1-5-18";
+
 /// Get the user associated with a process using Windows API
 fn get_process_user(pid: u32) -> String {
     if pid == 0 {
@@ -305,6 +320,13 @@ fn get_process_user(pid: u32) -> String {
         if ConvertSidToStringSidW(sid, &mut sid_string).is_ok() {
             let sid_str = sid_string.to_string().unwrap_or_else(|_| BLANK.to_string());
 
+            // Windows translates the name of this account, but the checks compare the English one
+            if sid_str == SYSTEM_SID {
+                let _ = CloseHandle(token_handle);
+                let _ = CloseHandle(process_handle);
+                return "NT AUTHORITY\\SYSTEM".to_string();
+            }
+
             // Try to resolve SID to account name
             use windows::Win32::Security::LookupAccountSidW;
             let mut name_size = 0u32;
@@ -336,8 +358,9 @@ fn get_process_user(pid: u32) -> String {
                 )
                 .is_ok()
                 {
-                    let domain_str = String::from_utf16_lossy(&domain[..domain_size as usize - 1]);
-                    let name_str = String::from_utf16_lossy(&name[..name_size as usize - 1]);
+                    // On success the sizes no longer count the terminating null character
+                    let domain_str = String::from_utf16_lossy(&domain[..domain_size as usize]);
+                    let name_str = String::from_utf16_lossy(&name[..name_size as usize]);
 
                     let _ = CloseHandle(token_handle);
                     let _ = CloseHandle(process_handle);
@@ -413,7 +436,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         let parent_pid = process.parent().map(|p| p.as_u32()).unwrap_or(0);
 
         // Use Windows API for accurate parent process name
-        let ppid_name = get_process_name_by_pid(parent_pid);
+        let mut ppid_name = get_process_name_by_pid(parent_pid);
+        if ppid_name == BLANK {
+            // Protected processes cannot be opened, but the process list has their names
+            if let Some(name) = pid_to_name.get(&parent_pid) {
+                ppid_name = name.clone();
+            }
+        }
 
         // Lookup hash from pre-computed cache (parallel hashing)
         let phash = if ppath != BLANK && !ppath.is_empty() {
@@ -557,6 +586,46 @@ fn get_test_data() -> Vec<ProcessData> {
 mod tests {
     use super::*;
     use crate::huntevil::run_huntevil_checks;
+
+    #[test]
+    fn only_internet_addresses_are_public() {
+        for (ip, expected) in [
+            ("8.8.8.8", "PUBLIC"),
+            ("100.63.255.255", "PUBLIC"),
+            ("100.128.0.0", "PUBLIC"),
+            ("0.0.0.0", "UNSPECIFIED"),
+            ("::", "UNSPECIFIED"),
+            ("127.0.0.1", "LOOPBACK"),
+            ("::1", "LOOPBACK"),
+            ("10.1.2.3", "PRIVATE"),
+            ("172.16.0.1", "PRIVATE"),
+            ("192.168.1.1", "PRIVATE"),
+            ("169.254.1.1", "LINK_LOCAL"),
+            ("224.0.0.1", "MULTICAST"),
+            ("255.255.255.255", "BROADCAST"),
+            ("100.64.0.0", "SHARED"),
+            ("100.127.255.255", "SHARED"),
+            ("-", "-"),
+            ("", "-"),
+            ("no address", "-"),
+        ] {
+            assert_eq!(get_ip_type(ip), expected, "{ip}");
+        }
+    }
+
+    #[test]
+    fn account_name_is_complete() {
+        let user = get_process_user(std::process::id());
+        let (domain, name) = user.split_once('\\').expect("domain and name");
+        assert_eq!(
+            name.to_lowercase(),
+            std::env::var("USERNAME").unwrap().to_lowercase()
+        );
+        assert_eq!(
+            domain.to_lowercase(),
+            std::env::var("USERDOMAIN").unwrap().to_lowercase()
+        );
+    }
 
     #[test]
     fn every_synthetic_record_is_flagged() {
