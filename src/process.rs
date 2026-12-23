@@ -730,7 +730,7 @@ mod tests {
     fn repeated_sockets_are_listed_once() {
         let socket = |pid, port: u32| {
             let local = ("0.0.0.0".parse().unwrap(), port);
-            Socket::new(pid, &INTERNED_UDP, local, local)
+            Socket::new(pid, &INTERNED_UDP, BLANK, local, local)
         };
         let sockets = vec![
             socket(1, 5),
