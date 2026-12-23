@@ -1,0 +1,158 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version change (none releases the version already in Cargo.toml)
+        type: choice
+        options: [none, patch, minor, major]
+        default: patch
+      dry_run:
+        description: Build and verify only, without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Set version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version=$(bash .github/scripts/bump-version.sh "$BUMP")
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            echo "::error::v$version already exists. Choose patch, minor or major."
+            exit 1
+          fi
+          git diff --stat
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: **$version** (bump: $BUMP)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload versioned files
+        uses: actions/upload-artifact@v7
+        with:
+          name: versioned-files
+          path: |
+            Cargo.toml
+            Cargo.lock
+            README.md
+          if-no-files-found: error
+
+  build:
+    name: Test and build
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Apply versioned files
+        uses: actions/download-artifact@v8
+        with:
+          name: versioned-files
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Verify version and package
+        shell: pwsh
+        run: |
+          $exe = 'target/release/patrolman.exe'
+          $reported = & $exe --version
+          if ($reported -ne "patrolman $env:VERSION") { throw "--version reports '$reported'" }
+          $product = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($product -ne $env:VERSION) { throw "File properties report '$product'" }
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item $exe dist/
+          $hash = (Get-FileHash dist/patrolman.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/dist/patrolman.exe.sha256", "$hash  patrolman.exe`n")
+          Get-Content dist/patrolman.exe.sha256
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download versioned files
+        uses: actions/download-artifact@v8
+        with:
+          name: versioned-files
+
+      - name: Download binary
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify checksum
+        working-directory: dist
+        run: sha256sum --check patrolman.exe.sha256
+
+      # The push is rejected if main has moved since the build started, so the tag
+      # always points at the source that was tested
+      - name: Commit version and push tag
+        env:
+          AUTHOR: ${{ github.actor }}
+          AUTHOR_ID: ${{ github.actor_id }}
+        run: |
+          git config user.name "$AUTHOR"
+          git config user.email "$AUTHOR_ID+$AUTHOR@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock README.md
+          git diff --cached --quiet || git commit -m "Release v$VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$VERSION"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/patrolman.exe dist/patrolman.exe.sha256 \
+            --verify-tag --title "$VERSION" --generate-notes
