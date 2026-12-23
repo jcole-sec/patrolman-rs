@@ -148,7 +148,7 @@ Run the **Build and Release** workflow from the Actions tab, or with the GitHub 
 # Bump the version, then test, build and publish (patch, minor or major)
 gh workflow run release.yml -f bump=minor
 
-# Release the version already in Cargo.toml
+# Release the version already in Cargo.toml, or finish a release whose tag was pushed but that was not published
 gh workflow run release.yml -f bump=none
 
 # Build and verify only, without publishing
