@@ -31,7 +31,9 @@ pub fn get_ip_type(ip: &str) -> String {
         return BLANK.to_string();
     }
 
-    if let Ok(addr) = ip.parse::<IpAddr>() {
+    // Link-local addresses can have the number of a network interface, such as fe80::1%12
+    let address = ip.split('%').next().unwrap_or_default();
+    if let Ok(addr) = address.parse::<IpAddr>() {
         match real_address(addr) {
             IpAddr::V4(ipv4) => {
                 let [first, second, ..] = ipv4.octets();
@@ -129,6 +131,8 @@ struct Socket {
     lport: u16,
     rip: IpAddr,
     rport: u16,
+    /// The numbers of the network interfaces of the IPv6 addresses, or 0
+    interfaces: (u32, u32),
 }
 
 impl Socket {
@@ -150,6 +154,7 @@ impl Socket {
             lport: port(lport),
             rip: rip.to_canonical(),
             rport: if rip.is_unspecified() { 0 } else { port(rport) },
+            interfaces: (0, 0),
         }
     }
 }
@@ -170,6 +175,17 @@ fn state_name(state: u32) -> &'static str {
         11 => "TIME_WAIT",
         12 => "DELETE_TCB",
         _ => BLANK,
+    }
+}
+
+/// Write an address as netstat does. A link-local address can exist in several networks, so it
+/// has the number of the network interface too, such as fe80::1%12.
+fn address_label(address: IpAddr, interface: u32) -> String {
+    match address {
+        IpAddr::V6(ipv6) if ipv6.is_unicast_link_local() && interface != 0 => {
+            format!("{ipv6}%{interface}")
+        }
+        _ => address.to_string(),
     }
 }
 
@@ -241,13 +257,16 @@ fn get_sockets() -> Result<Vec<Socket>> {
     sockets.extend(rows.iter().map(|row| {
         let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
         let remote = (IpAddr::from(row.ucRemoteAddr), row.dwRemotePort);
-        Socket::new(
-            row.dwOwningPid,
-            &INTERNED_TCP,
-            state_name(row.dwState),
-            local,
-            remote,
-        )
+        Socket {
+            interfaces: (row.dwLocalScopeId, row.dwRemoteScopeId),
+            ..Socket::new(
+                row.dwOwningPid,
+                &INTERNED_TCP,
+                state_name(row.dwState),
+                local,
+                remote,
+            )
+        }
     }));
     // Windows does not know the remote address of UDP sockets
     let rows = read_table::<MIB_UDPROW_OWNER_PID>(udp(AF_INET)).context("UDP sockets")?;
@@ -258,7 +277,10 @@ fn get_sockets() -> Result<Vec<Socket>> {
     let rows = read_table::<MIB_UDP6ROW_OWNER_PID>(udp(AF_INET6)).context("UDP sockets")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
-        Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none6)
+        Socket {
+            interfaces: (row.dwLocalScopeId, 0),
+            ..Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none6)
+        }
     }));
     Ok(sockets)
 }
@@ -492,8 +514,8 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         };
 
         for socket in sockets.get(&pid_u32).into_iter().flatten() {
-            let lip = socket.lip.to_string();
-            let rip = socket.rip.to_string();
+            let lip = address_label(socket.lip, socket.interfaces.0);
+            let rip = address_label(socket.rip, socket.interfaces.1);
             process_list.push(ProcessData {
                 pid: pid_u32,
                 pname: pname.clone(),
@@ -629,6 +651,7 @@ mod tests {
             ("::ffff:10.1.2.3", "PRIVATE"),
             ("fd00::1", "PRIVATE"),
             ("fe80::1", "LINK_LOCAL"),
+            ("fe80::1%12", "LINK_LOCAL"),
             ("ff02::fb", "MULTICAST"),
             ("4000::1", "RESERVED"),
             ("10.1.2.3", "PRIVATE"),
@@ -687,6 +710,7 @@ mod tests {
                     lport,
                     rip: rip.parse().unwrap(),
                     rport,
+                    interfaces: (0, 0),
                 };
                 assert!(sockets.contains(&expected), "{expected:?}");
             }
@@ -699,6 +723,19 @@ mod tests {
         let socket = Socket::new(1, &INTERNED_TCP, "ESTABLISHED", mapped, mapped);
         assert_eq!(socket.rip.to_string(), "192.0.2.1");
         assert_eq!(socket.rport, 443);
+    }
+
+    #[test]
+    fn link_local_addresses_have_the_number_of_the_interface() {
+        for (address, interface, expected) in [
+            ("fe80::1", 12, "fe80::1%12"),
+            ("fe80::1", 0, "fe80::1"),
+            ("2001:db8::1", 12, "2001:db8::1"),
+            ("::", 12, "::"),
+            ("169.254.1.2", 12, "169.254.1.2"),
+        ] {
+            assert_eq!(address_label(address.parse().unwrap(), interface), expected);
+        }
     }
 
     #[test]
