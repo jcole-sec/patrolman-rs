@@ -311,16 +311,21 @@ fn is_reused_id(start: u64, child: u64) -> bool {
     }
 }
 
-/// When a process started, or 0 if it cannot be read
+/// When a process started, or 0 if it cannot be read. The last bit is always set, so that an exact
+/// time is never a whole second, which would mean that only the second is known.
 fn get_start_time(process: HANDLE) -> u64 {
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;
     match unsafe { GetProcessTimes(process, created, exited, kernel, user) } {
-        // Windows counts from 1601
-        Ok(()) => (u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
-            .saturating_sub(11_644_473_600 * SECOND),
+        Ok(()) => from_file_time(created),
         Err(_) => 0,
     }
+}
+
+fn from_file_time(time: &FILETIME) -> u64 {
+    // Windows counts from 1601
+    let time = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    time.saturating_sub(11_644_473_600 * SECOND) | 1
 }
 
 /// When a process of the process list started. The list only has the second, and Windows can tell
@@ -821,6 +826,15 @@ mod tests {
         assert!(!is_reused_id(999, 1000));
         assert!(!is_reused_id(0, 1000));
         assert!(!is_reused_id(1000, 0));
+
+        // An exact time can be on a whole second too
+        let time = (11_644_473_600 + 100) * SECOND;
+        let time = from_file_time(&FILETIME {
+            dwLowDateTime: time as u32,
+            dwHighDateTime: (time >> 32) as u32,
+        });
+        assert_eq!(time, 100 * SECOND + 1);
+        assert!(is_reused_id(time + 5, time));
 
         // If only the second of one of them is known, the other is not compared more exactly
         let second = 100 * SECOND;
