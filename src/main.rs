@@ -18,8 +18,8 @@ use config::Config;
 use cti_enrichment::run_cti_lookups;
 use display::{
     display_banner, display_delta_summary, display_phase, display_results, display_run_header,
-    display_summary, display_threats, display_top_risks, write_json_output, write_tsv_output,
-    DeltaSummary, PhaseStatus, RunContext,
+    display_summary, display_threats, display_top_risks, local_port_label, write_json_output,
+    write_tsv_output, DeltaSummary, PhaseStatus, RunContext,
 };
 use huntevil::{is_known, run_huntevil_checks};
 use process::get_process_list;
@@ -91,6 +91,18 @@ struct RecordState {
     user: String,
 }
 
+/// Describe a record in one line, such as `app.exe (PID 42) to 192.0.2.1:443`
+fn describe_record(p: &ProcessData) -> String {
+    let process = format!("{} (PID {})", p.pname, p.pid);
+    if p.has_remote() {
+        format!("{process} to {}", p.remote_label())
+    } else if p.lport != 0 {
+        format!("{process} on local port {}", local_port_label(p))
+    } else {
+        process
+    }
+}
+
 impl RecordState {
     fn new(p: &ProcessData) -> Self {
         Self {
@@ -137,8 +149,8 @@ impl RecordState {
     }
 }
 
-/// Record states from one run, by snapshot key.
-type Snapshot = HashMap<String, RecordState>;
+/// Record states and descriptions from one run, by snapshot key.
+type Snapshot = HashMap<String, (RecordState, String)>;
 
 /// Compare a scan with the previous one. The returned map holds the reason each new or
 /// changed record is reported, by snapshot key.
@@ -165,7 +177,7 @@ fn compute_delta(
                 new_count += 1;
                 changes.insert(key.clone(), "new".to_string());
             }
-            Some(prev_state) => {
+            Some((prev_state, _)) => {
                 persistent_count += 1;
                 if let Some(reason) = state.describe_change(prev_state) {
                     changed_count += 1;
@@ -174,19 +186,21 @@ fn compute_delta(
             }
         }
 
-        current_map.insert(key, state);
+        current_map.insert(key, (state, describe_record(p)));
     }
 
-    let resolved_count = previous
-        .keys()
-        .filter(|k| !current_map.contains_key(*k))
-        .count();
+    let mut resolved: Vec<String> = previous
+        .iter()
+        .filter(|(key, _)| !current_map.contains_key(*key))
+        .map(|(_, (_, description))| description.clone())
+        .collect();
+    resolved.sort();
 
     (
         DeltaSummary {
             new_count,
             changed_count,
-            resolved_count,
+            resolved,
             persistent_count,
             critical_count,
         },
@@ -523,7 +537,7 @@ mod tests {
 
         assert_eq!(delta.new_count, 2);
         assert_eq!(delta.persistent_count, 0);
-        assert_eq!(delta.resolved_count, 0);
+        assert!(delta.resolved.is_empty());
         assert_eq!(delta.critical_count, 1);
         assert_eq!(snapshot.len(), 2);
         assert_eq!(changed.len(), 2);
@@ -550,7 +564,7 @@ mod tests {
 
         assert_eq!(delta.changed_count, 1);
         assert_eq!(delta.new_count, 1);
-        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.resolved.len(), 1);
         assert_eq!(delta.persistent_count, 1);
         assert!(changed.contains_key(&snapshot_key(&after[0])));
         assert!(changed.contains_key(&snapshot_key(&after[1])));
@@ -574,7 +588,7 @@ mod tests {
         let (delta, _, changed) = compute_delta(&snapshot, &after);
 
         assert_eq!(delta.new_count, 1);
-        assert_eq!(delta.resolved_count, 1);
+        assert_eq!(delta.resolved.len(), 1);
         assert_eq!(delta.persistent_count, 1);
         assert_eq!(changed.len(), 1);
         assert!(changed.contains_key(&snapshot_key(&after[1])));
@@ -629,6 +643,22 @@ mod tests {
                 vec!["failed lookups changed"]
             );
         }
+    }
+
+    #[test]
+    fn resolved_records_are_described() {
+        let mut other = record(3, "2001:db8::1", 0);
+        other.rport = 443;
+        let first = [listener(1, "TCP", 4444), record(2, "9.9.9.9", 0), other];
+        let (_, previous, _) = compute_delta(&HashMap::new(), &first);
+        let (delta, _, _) = compute_delta(&previous, &first[1..2]);
+        assert_eq!(
+            delta.resolved,
+            [
+                "proc1.exe (PID 1) on local port 4444/TCP",
+                "proc3.exe (PID 3) to [2001:db8::1]:443",
+            ]
+        );
     }
 
     #[test]

@@ -92,7 +92,7 @@ Patrolman can run once (default) or continuously on an interval:
 - `--duration <minutes>`: optional cap for continuous mode (`0` = run until interrupted)
 - `--only-deltas`: in continuous mode, display only new/changed records compared with the previous run, with a "Change" column giving the reason (for example `new` or `user changed`)
 
-When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`.
+When running continuously, Patrolman now prints run headers and a delta summary (`new`, `changed`, `resolved`, `persistent`, `critical`) and supports graceful shutdown with `Ctrl+C`. Resolved records, which were there in the previous run and are gone now, are listed below the summary (at most 20), for example `resolved: app.exe (PID 4321) to 192.0.2.1:443`.
 
 ### Risk Scoring
 
