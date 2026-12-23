@@ -492,12 +492,13 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
     Ok(process_list)
 }
 
-/// Generate synthetic test data for validation
+/// Generate synthetic test data for validation.
+/// Every record breaks at least two Hunt Evil rules, which set its flags later in the scan.
 fn get_test_data() -> Vec<ProcessData> {
     vec![
         ProcessData {
             pid: 9999,
-            pname: "system.exe".to_string(),
+            pname: "System".to_string(),
             ppid: 9998,
             ppid_name: "malsploit.exe".to_string(),
             ppath: "c:\\temp\\system.exe".to_string(),
@@ -511,20 +512,16 @@ fn get_test_data() -> Vec<ProcessData> {
             protocol: INTERNED_TCP.clone(),
             lip_type: std::sync::Arc::from("PRIVATE"),
             rip_type: std::sync::Arc::from("PUBLIC"),
-            hunt_flags: vec![
-                "System process should not have a path".to_string(),
-                "System process should not have a parent process".to_string(),
-            ],
             ..Default::default()
         },
         ProcessData {
             pid: 9997,
-            pname: "dropper.exe".to_string(),
+            pname: "svchost.exe".to_string(),
             ppid: 9996,
             ppid_name: "cmd.exe".to_string(),
-            ppath: "c:\\temp\\dropper.exe".to_string(),
+            ppath: "c:\\temp\\svchost.exe".to_string(),
             puser: "NT AUTHORITY\\SYSTEM".to_string(),
-            cmdline: "dropper.exe --install".to_string(),
+            cmdline: "svchost.exe --install".to_string(),
             phash: "01b28477d034ad53c65c600e1cbe705efbaf34d512636afef3f20f288e003075".to_string(),
             lip: "192.168.1.100".to_string(),
             lport: 8080,
@@ -533,16 +530,15 @@ fn get_test_data() -> Vec<ProcessData> {
             protocol: INTERNED_TCP.clone(),
             lip_type: std::sync::Arc::from("PRIVATE"),
             rip_type: std::sync::Arc::from("PUBLIC"),
-            hunt_flags: vec!["Services process should have WinInit as parent".to_string()],
             ..Default::default()
         },
         ProcessData {
             pid: 9995,
             pname: "services.exe".to_string(),
-            ppid: 9994,
-            ppid_name: "wininit.exe".to_string(),
+            ppid: 9997,
+            ppid_name: "svchost.exe".to_string(),
             ppath: "c:\\windows\\system32\\services.exe".to_string(),
-            puser: "dropper.exe".to_string(),
+            puser: "WORKSTATION\\user".to_string(),
             cmdline: "services.exe".to_string(),
             phash: "bad_hash_3".to_string(),
             lip: "192.168.1.100".to_string(),
@@ -552,8 +548,50 @@ fn get_test_data() -> Vec<ProcessData> {
             protocol: INTERNED_TCP.clone(),
             lip_type: std::sync::Arc::from("PRIVATE"),
             rip_type: std::sync::Arc::from("PUBLIC"),
-            hunt_flags: vec!["Services should be running as the local system user".to_string()],
             ..Default::default()
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::huntevil::run_huntevil_checks;
+
+    #[test]
+    fn every_synthetic_record_is_flagged() {
+        let flags: Vec<(String, Vec<String>)> = run_huntevil_checks(get_test_data())
+            .into_iter()
+            .map(|p| (p.pname, p.hunt_flags))
+            .collect();
+        let expected = [
+            (
+                "System",
+                vec![
+                    "System process should not have a path",
+                    "System process should not have a parent (PPID should be 0)",
+                ],
+            ),
+            (
+                "svchost.exe",
+                vec![
+                    "SvcHost should run from System32",
+                    "SvcHost parent should be Services",
+                    "SvcHost should have -k parameter in command line",
+                ],
+            ),
+            (
+                "services.exe",
+                vec![
+                    "Services parent should be WinInit",
+                    "Services should run as NT AUTHORITY\\SYSTEM",
+                ],
+            ),
+        ]
+        .map(|(name, flags)| {
+            let flags = flags.into_iter().map(String::from).collect();
+            (name.to_string(), flags)
+        });
+        assert_eq!(flags, expected);
+    }
 }
