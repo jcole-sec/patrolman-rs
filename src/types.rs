@@ -65,6 +65,11 @@ pub struct ProcessData {
 }
 
 impl ProcessData {
+    /// Whether the record has a socket. A process without any has one record without a socket.
+    pub fn has_socket(&self) -> bool {
+        self.protocol.as_ref() != BLANK
+    }
+
     /// Whether the record is a connection to another address. Listening ports and UDP sockets
     /// have none.
     pub fn has_remote(&self) -> bool {
@@ -73,7 +78,9 @@ impl ProcessData {
 
     /// The remote address and port, such as `192.0.2.1:443` or `[2001:db8::1]:443`
     pub fn remote_label(&self) -> String {
-        if self.rip.contains(':') {
+        if !self.has_socket() {
+            BLANK.to_string()
+        } else if self.rip.contains(':') {
             format!("[{}]:{}", self.rip, self.rport)
         } else {
             format!("{}:{}", self.rip, self.rport)

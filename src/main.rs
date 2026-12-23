@@ -52,6 +52,16 @@ fn calculate_risk_score(p: &ProcessData) -> u8 {
     score.min(100)
 }
 
+/// The number of processes that the records are about
+fn count_processes(records: &[ProcessData]) -> usize {
+    records.iter().map(|p| p.pid).collect::<HashSet<_>>().len()
+}
+
+/// Whether a record is listed without `--all`
+fn is_notable(p: &ProcessData) -> bool {
+    p.has_socket() || !p.hunt_flags.is_empty()
+}
+
 /// The number of processes whose path or user could not be read. The kernel has no path.
 fn count_unreadable(records: &[ProcessData]) -> usize {
     records
@@ -234,11 +244,11 @@ async fn look_up(records: Vec<ProcessData>, config: &Config) -> Result<Vec<Proce
 
 async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>, usize)> {
     // Phase 1: Process enumeration
-    display_phase("Networked process enumeration", PhaseStatus::Starting);
+    display_phase("Process enumeration", PhaseStatus::Starting);
     let process_list = get_process_list(args.test).await?;
     display_phase(
-        "Networked process enumeration",
-        PhaseStatus::Complete(process_list.len()),
+        "Process enumeration",
+        PhaseStatus::Complete(count_processes(&process_list)),
     );
 
     let unreadable = count_unreadable(&process_list);
@@ -257,7 +267,10 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         "Process anomaly detection (Hunt Evil)",
         PhaseStatus::Starting,
     );
-    let huntevil_list = run_huntevil_checks(process_list);
+    let mut huntevil_list = run_huntevil_checks(process_list);
+    if !args.all {
+        huntevil_list.retain(is_notable);
+    }
     let flagged_count = huntevil_list
         .iter()
         .filter(|p| !p.hunt_flags.is_empty())
@@ -629,6 +642,17 @@ mod tests {
                 vec!["failed lookups changed"]
             );
         }
+    }
+
+    #[test]
+    fn processes_without_sockets_are_listed_if_flagged() {
+        let mut p = record(1, "-", 0);
+        assert!(is_notable(&p));
+        p.protocol = std::sync::Arc::from("-");
+        assert!(!is_notable(&p));
+        p.hunt_flags = vec!["flag".to_string()];
+        assert!(is_notable(&p));
+        assert_eq!(count_processes(&[p.clone(), p, record(2, "-", 0)]), 2);
     }
 
     #[test]
