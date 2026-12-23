@@ -637,11 +637,11 @@ mod tests {
         before.started = 100;
         let (_, snapshot, _) = compute_delta(&HashMap::new(), std::slice::from_ref(&before));
         let (delta, _, _) = compute_delta(&snapshot, std::slice::from_ref(&before));
-        assert_eq!((delta.new_count, delta.resolved_count), (0, 0));
+        assert_eq!((delta.new_count, delta.resolved.len()), (0, 0));
         let mut after = before.clone();
         after.started = 200;
         let (delta, _, _) = compute_delta(&snapshot, &[after]);
-        assert_eq!((delta.new_count, delta.resolved_count), (1, 1));
+        assert_eq!((delta.new_count, delta.resolved.len()), (1, 1));
     }
 
     #[test]
