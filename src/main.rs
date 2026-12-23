@@ -77,7 +77,8 @@ fn prepare_output_dir(folder: &Path) -> Result<()> {
     std::fs::create_dir_all(folder)
         .with_context(|| format!("Could not create the folder {}", folder.display()))?;
     let test_file = folder.join(format!("patrolman_{}.tmp", std::process::id()));
-    std::fs::File::create_new(&test_file)
+    // Replaces a file that an interrupted run with the same process ID left behind
+    std::fs::File::create(&test_file)
         .with_context(|| format!("Could not create files in the folder {}", folder.display()))?;
     std::fs::remove_file(&test_file)
         .with_context(|| format!("Could not remove {}", test_file.display()))
@@ -563,12 +564,13 @@ mod tests {
     fn output_folder_is_created_and_checked() {
         let base = std::env::temp_dir().join(format!("patrolman_test_{}", std::process::id()));
         let folder = base.join("a").join("b");
+        let blocker = folder.join(format!("patrolman_{}.tmp", std::process::id()));
         prepare_output_dir(&folder).unwrap();
+        std::fs::write(&blocker, "left behind").unwrap();
         prepare_output_dir(&folder).unwrap();
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 
         // Something in the way stands for a folder without write permission
-        let blocker = folder.join(format!("patrolman_{}.tmp", std::process::id()));
         std::fs::create_dir(&blocker).unwrap();
         let error = prepare_output_dir(&folder).unwrap_err().to_string();
         assert!(error.starts_with("Could not create files"), "{error}");
