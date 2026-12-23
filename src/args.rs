@@ -3,7 +3,7 @@ use clap::Parser;
 #[derive(Parser, Debug)]
 #[command(
     name = "patrolman",
-    version = "2.1.0",
+    version,
     about = "Windows security analysis tool for networked processes with malware detection",
     long_about = None
 )]
@@ -48,5 +48,19 @@ pub struct Args {
 impl Args {
     pub fn parse_args() -> Self {
         Args::parse()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn reported_version_matches_cargo_toml() {
+        assert_eq!(
+            Args::command().get_version(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
     }
 }

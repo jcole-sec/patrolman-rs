@@ -22,9 +22,7 @@ fn main() {
         res.set("OriginalFilename", "patrolman.exe");
         res.set("InternalName", "patrolman");
 
-        // Version info (must match Cargo.toml)
-        res.set("FileVersion", "1.1.0.0");
-        res.set("ProductVersion", "2.1.0.0");
+        // FileVersion and ProductVersion default to the version in Cargo.toml
 
         // Compile and embed resources
         if let Err(e) = res.compile() {
