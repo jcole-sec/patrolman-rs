@@ -365,33 +365,41 @@ Command with display output:
 [*] Networked process enumeration
 [+] Networked process enumeration (3 items)
 [*] Process anomaly detection (Hunt Evil)
-[+] Process anomaly detection (1 items)
+[+] Process anomaly detection (3 items)
 [-] CTI enrichment [No API key]
 
 [+] Results exported:
-    JSON: patrolman_HOSTNAME_20261223.125209.json (3 processes)
-[Run] HOSTNAME | Single run | 2026-12-23 12:52:09 | records: 3
+    JSON: patrolman_HOSTNAME_20261223.134859.json (3 processes)
+[Run] HOSTNAME | Single run | 2026-12-23 13:48:59 | records: 3
 
 +======================================================================================================================+
 | SCAN SUMMARY                                                                                                         |
 +======================================================================================================================+
 | Triage-first metrics overview                                                                                        |
 +======================================================================================================================+
-| Processes: 3    Hunt Evil Flags: 1                                                                                   |
+| Processes: 3    Hunt Evil Flags: 3                                                                                   |
 | Public IPs: 3    Unique Hashes: 3                                                                                    |
 | Threat Hits: 0    MalwareBazaar: 0                                                                                   |
 | Dedup Savings: 0 API calls saved    IP Lookups: 3 unique                                                             |
 +======================================================================================================================+
 
 [Top Risks]
-  > [20|LOW] services.exe (PID 9995) local=135/TCP remote=9.10.11.12:443 intel=- flag=Services should run as NT AUT...
-  > [10|LOW] dropper.exe (PID 9997) local=8080/TCP remote=5.6.7.8:443 intel=- flag=-
-  > [10|LOW] system.exe (PID 9999) local=443/TCP remote=1.2.3.4:80 intel=- flag=-
+  > [40|MED] svchost.exe (PID 9997) local=8080/TCP remote=5.6.7.8:443 intel=- flag=SvcHost should run from System32
+  > [30|MED] services.exe (PID 9995) local=135/TCP remote=9.10.11.12:443 intel=- flag=Services parent should be Win...
+  > [30|MED] System (PID 9999) local=443/TCP remote=1.2.3.4:80 intel=- flag=System process should not hav...
 
 +------------------------------------- DETECTIONS -------------------------------------+
-| > [20|LOW] services.exe (PID 9995)
-|   Evidence: HuntFlag=Services should run as NT AUTHORITY\SYSTEM
+| > [40|MED] svchost.exe (PID 9997)
+|   Evidence: HuntFlag=SvcHost should run from System32|SvcHost parent should be Services|SvcHost should h...
+|   Path: c:\temp\svchost.exe
+|
+| > [30|MED] services.exe (PID 9995)
+|   Evidence: HuntFlag=Services parent should be WinInit|Services should run as NT AUTHORITY\SYSTEM
 |   Path: c:\windows\system32\services.exe
+|
+| > [30|MED] System (PID 9999)
+|   Evidence: HuntFlag=System process should not have a path|System process should not have a parent (PPID...
+|   Path: c:\temp\system.exe
 |
 +--------------------------------------------------------------------------------------+
 
@@ -399,12 +407,14 @@ Command with display output:
 +------+--------------+------+------+---------------------+------------+----------------+-------+---------------------+
 | PID  | Process      | Risk | Band | User                | Local Port | Remote         | Intel | Key Flag            |
 +=====================================================================================================================+
-| 9995 | services.exe | 20   | LOW  | dropper.exe         | 135/TCP    | 9.10.11.12:443 | -     | Services should run |
-|      |              |      |      |                     |            |                |       | as NT AUT...        |
+| 9997 | svchost.exe  | 40   | MED  | NT AUTHORITY\SYSTEM | 8080/TCP   | 5.6.7.8:443    | -     | SvcHost should run  |
+|      |              |      |      |                     |            |                |       | from System32       |
 |------+--------------+------+------+---------------------+------------+----------------+-------+---------------------|
-| 9997 | dropper.exe  | 10   | LOW  | NT AUTHORITY\SYSTEM | 8080/TCP   | 5.6.7.8:443    | -     | -                   |
+| 9995 | services.exe | 30   | MED  | WORKSTATION\user    | 135/TCP    | 9.10.11.12:443 | -     | Services parent     |
+|      |              |      |      |                     |            |                |       | should be Win...    |
 |------+--------------+------+------+---------------------+------------+----------------+-------+---------------------|
-| 9999 | system.exe   | 10   | LOW  | NT AUTHORITY\SYSTEM | 443/TCP    | 1.2.3.4:80     | -     | -                   |
+| 9999 | System       | 30   | MED  | NT AUTHORITY\SYSTEM | 443/TCP    | 1.2.3.4:80     | -     | System process      |
+|      |              |      |      |                     |            |                |       | should not hav...   |
 +------+--------------+------+------+---------------------+------------+----------------+-------+---------------------+
 ```
 
