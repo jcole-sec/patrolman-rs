@@ -64,7 +64,7 @@ The Hunt Evil function leverages the detection logic outlined in the [SANS DFIR 
 | RuntimeBroker.exe | System32 | svchost.exe | User |
 | taskhostw.exe | System32 | svchost.exe | Varies |
 
-Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.).
+Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.). The program must be directly in the expected folder of this Windows installation: a copy in `C:\Users\Public\System32` or in a folder below the real `System32` is flagged.
 
 ### CTI Enrichment
 
