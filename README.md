@@ -140,6 +140,23 @@ cargo test
 cargo clippy
 ```
 
+### Publishing a Release
+
+Run the **Build and Release** workflow from the Actions tab, or with the GitHub CLI:
+
+```powershell
+# Bump the version, then test, build and publish (patch, minor or major)
+gh workflow run release.yml -f bump=minor
+
+# Release the version already in Cargo.toml
+gh workflow run release.yml -f bump=none
+
+# Build and verify only, without publishing
+gh workflow run release.yml -f bump=patch -f dry_run=true
+```
+
+The workflow updates the version in `Cargo.toml`, `Cargo.lock` and this README, tags it, and attaches `patrolman.exe` with its SHA-256 checksum.
+
 ## Project Structure
 
 ```
