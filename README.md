@@ -359,7 +359,54 @@ Command with display output:
 .\patrolman.exe --display --test
 ```
 
-![screenshot](assets/demo-patrolman-1.png)
+The output below shows only the three synthetic records that `--test` adds, without an API key:
+
+```
+[*] Networked process enumeration
+[+] Networked process enumeration (3 items)
+[*] Process anomaly detection (Hunt Evil)
+[+] Process anomaly detection (1 items)
+[-] CTI enrichment [No API key]
+
+[+] Results exported:
+    JSON: patrolman_HOSTNAME_20261223.125209.json (3 processes)
+[Run] HOSTNAME | Single run | 2026-12-23 12:52:09 | records: 3
+
++======================================================================================================================+
+| SCAN SUMMARY                                                                                                         |
++======================================================================================================================+
+| Triage-first metrics overview                                                                                        |
++======================================================================================================================+
+| Processes: 3    Hunt Evil Flags: 1                                                                                   |
+| Public IPs: 3    Unique Hashes: 3                                                                                    |
+| Threat Hits: 0    MalwareBazaar: 0                                                                                   |
+| Dedup Savings: 0 API calls saved    IP Lookups: 3 unique                                                             |
++======================================================================================================================+
+
+[Top Risks]
+  > [20|LOW] services.exe (PID 9995) local=135/TCP remote=9.10.11.12:443 intel=- flag=Services should run as NT AUT...
+  > [10|LOW] dropper.exe (PID 9997) local=8080/TCP remote=5.6.7.8:443 intel=- flag=-
+  > [10|LOW] system.exe (PID 9999) local=443/TCP remote=1.2.3.4:80 intel=- flag=-
+
++------------------------------------- DETECTIONS -------------------------------------+
+| > [20|LOW] services.exe (PID 9995)
+|   Evidence: HuntFlag=Services should run as NT AUTHORITY\SYSTEM
+|   Path: c:\windows\system32\services.exe
+|
++--------------------------------------------------------------------------------------+
+
+[All Records]
++------+--------------+------+------+---------------------+------------+----------------+-------+---------------------+
+| PID  | Process      | Risk | Band | User                | Local Port | Remote         | Intel | Key Flag            |
++=====================================================================================================================+
+| 9995 | services.exe | 20   | LOW  | dropper.exe         | 135/TCP    | 9.10.11.12:443 | -     | Services should run |
+|      |              |      |      |                     |            |                |       | as NT AUT...        |
+|------+--------------+------+------+---------------------+------------+----------------+-------+---------------------|
+| 9997 | dropper.exe  | 10   | LOW  | NT AUTHORITY\SYSTEM | 8080/TCP   | 5.6.7.8:443    | -     | -                   |
+|------+--------------+------+------+---------------------+------------+----------------+-------+---------------------|
+| 9999 | system.exe   | 10   | LOW  | NT AUTHORITY\SYSTEM | 443/TCP    | 1.2.3.4:80     | -     | -                   |
++------+--------------+------+------+---------------------+------------+----------------+-------+---------------------+
+```
 
 Video demonstration: https://youtu.be/KJUr_yH_ooA
 
