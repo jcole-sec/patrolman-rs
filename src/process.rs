@@ -31,9 +31,7 @@ pub fn get_ip_type(ip: &str) -> String {
         return BLANK.to_string();
     }
 
-    // Link-local addresses can have the number of a network interface, such as fe80::1%12
-    let address = ip.split('%').next().unwrap_or_default();
-    if let Ok(addr) = address.parse::<IpAddr>() {
+    if let Some(addr) = parse_address(ip) {
         match real_address(addr) {
             IpAddr::V4(ipv4) => {
                 let [first, second, ..] = ipv4.octets();
@@ -93,10 +91,14 @@ fn real_address(address: IpAddr) -> IpAddr {
     }
 }
 
+/// Read an address, which can have the number of a network interface, such as fe80::1%12
+fn parse_address(ip: &str) -> Option<IpAddr> {
+    ip.split('%').next()?.parse().ok()
+}
+
 /// The address to ask the lookup services about
 pub fn lookup_address(ip: &str) -> String {
-    ip.parse()
-        .map_or_else(|_| ip.to_string(), |ip| real_address(ip).to_string())
+    parse_address(ip).map_or_else(|| ip.to_string(), |ip| real_address(ip).to_string())
 }
 
 /// Whether an IPv6 address can be reached over the internet. Such addresses start with 2 or 3,
@@ -156,14 +158,13 @@ impl Socket {
     }
 }
 
-/// Write an address as netstat does. A link-local address can exist in several networks, so it
-/// has the number of the network interface too, such as fe80::1%12.
+/// Write an address as netstat does. Some addresses, such as link-local ones, can exist in several
+/// networks. For these, Windows gives the number of the network interface too: fe80::1%12.
 fn address_label(address: IpAddr, interface: u32) -> String {
-    match address {
-        IpAddr::V6(ipv6) if ipv6.is_unicast_link_local() && interface != 0 => {
-            format!("{ipv6}%{interface}")
-        }
-        _ => address.to_string(),
+    if interface == 0 {
+        address.to_string()
+    } else {
+        format!("{address}%{interface}")
     }
 }
 
@@ -702,15 +703,15 @@ mod tests {
     }
 
     #[test]
-    fn link_local_addresses_have_the_number_of_the_interface() {
-        for (address, interface, expected) in [
+    fn addresses_have_the_number_of_the_interface() {
+        for (address, interface, label) in [
             ("fe80::1", 12, "fe80::1%12"),
-            ("fe80::1", 0, "fe80::1"),
-            ("2001:db8::1", 12, "2001:db8::1"),
-            ("::", 12, "::"),
-            ("169.254.1.2", 12, "169.254.1.2"),
+            ("ff02::fb", 12, "ff02::fb%12"),
+            ("2001:db8::1", 0, "2001:db8::1"),
         ] {
-            assert_eq!(address_label(address.parse().unwrap(), interface), expected);
+            let address: IpAddr = address.parse().unwrap();
+            assert_eq!(address_label(address, interface), label);
+            assert_eq!(parse_address(label), Some(address));
         }
     }
 
