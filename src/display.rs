@@ -434,6 +434,7 @@ fn build_results_table(
     sorted.sort_by(|a, b| b.risk_score.cmp(&a.risk_score).then(a.pid.cmp(&b.pid)));
 
     let compact = term_width < 105;
+    let with_state = term_width >= 125;
 
     let mut table = Table::new();
     table.load_preset(ASCII_FULL);
@@ -519,6 +520,12 @@ fn build_results_table(
                 .fg(Color::Cyan)
                 .add_attribute(Attribute::Bold),
         ];
+        if with_state {
+            let state = Cell::new("State")
+                .fg(Color::Cyan)
+                .add_attribute(Attribute::Bold);
+            header.insert(7, state);
+        }
         if change_label.is_some() {
             header.insert(2, change_header());
         }
@@ -537,6 +544,9 @@ fn build_results_table(
                 Cell::new(intel_summary(pdata)),
                 Cell::new(key_flag(pdata)),
             ];
+            if with_state {
+                row.insert(7, Cell::new(&pdata.state));
+            }
             if let Some(label) = change_label {
                 row.insert(2, Cell::new(label(pdata)));
             }
@@ -599,7 +609,7 @@ pub fn write_tsv_output<P: AsRef<Path>>(process_list: &[ProcessData], path: P) -
 
 /// The names and values of a record's columns. New columns go last, so that programs that read
 /// the file by position keep working.
-fn tsv_row(p: &ProcessData) -> [(&'static str, String); 30] {
+fn tsv_row(p: &ProcessData) -> [(&'static str, String); 31] {
     [
         ("pid", p.pid.to_string()),
         ("pname", p.pname.clone()),
@@ -631,6 +641,7 @@ fn tsv_row(p: &ProcessData) -> [(&'static str, String); 30] {
         ("hash_mb_tags", p.hash_mb_tags.clone()),
         ("hash_mb_file_type", p.hash_mb_file_type.clone()),
         ("failed_lookups", p.failed_lookups.join("|")),
+        ("state", p.state.clone()),
     ]
 }
 

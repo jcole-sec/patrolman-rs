@@ -29,6 +29,8 @@ pub struct ProcessData {
     #[serde(serialize_with = "serialize_arc_str")]
     #[serde(deserialize_with = "deserialize_arc_str")]
     pub protocol: Arc<str>,
+    /// State of a TCP socket with the names of netstat, such as ESTABLISHED
+    pub state: String,
     #[serde(serialize_with = "serialize_arc_str")]
     #[serde(deserialize_with = "deserialize_arc_str")]
     pub lip_type: Arc<str>,
@@ -113,6 +115,7 @@ impl Default for ProcessData {
             rip: BLANK.to_string(),
             rport: 0,
             protocol: INTERNED_TCP.clone(),
+            state: BLANK.to_string(),
             lip_type: INTERNED_BLANK.clone(),
             rip_type: INTERNED_BLANK.clone(),
             hunt_flags: Vec::new(),

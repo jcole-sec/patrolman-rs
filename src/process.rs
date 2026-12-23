@@ -94,6 +94,7 @@ pub fn calculate_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
 struct Socket {
     pid: u32,
     protocol: Arc<str>,
+    state: &'static str,
     lip: IpAddr,
     lport: u16,
     rip: IpAddr,
@@ -104,6 +105,7 @@ impl Socket {
     fn new(
         pid: u32,
         protocol: &Arc<str>,
+        state: &'static str,
         (lip, lport): (IpAddr, u32),
         (rip, rport): (IpAddr, u32),
     ) -> Self {
@@ -112,12 +114,32 @@ impl Socket {
         Self {
             pid,
             protocol: protocol.clone(),
+            state,
             // An IPv6 socket can have IPv4 connections, with addresses such as ::ffff:192.0.2.1
             lip: lip.to_canonical(),
             lport: port(lport),
             rip: rip.to_canonical(),
             rport: if rip.is_unspecified() { 0 } else { port(rport) },
         }
+    }
+}
+
+/// The name that netstat uses for the state of a TCP socket
+fn state_name(state: u32) -> &'static str {
+    match state {
+        1 => "CLOSED",
+        2 => "LISTENING",
+        3 => "SYN_SENT",
+        4 => "SYN_RECEIVED",
+        5 => "ESTABLISHED",
+        6 => "FIN_WAIT_1",
+        7 => "FIN_WAIT_2",
+        8 => "CLOSE_WAIT",
+        9 => "CLOSING",
+        10 => "LAST_ACK",
+        11 => "TIME_WAIT",
+        12 => "DELETE_TCB",
+        _ => BLANK,
     }
 }
 
@@ -177,24 +199,36 @@ fn get_sockets() -> Result<Vec<Socket>> {
     sockets.extend(rows.iter().map(|row| {
         let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
         let remote = (ipv4(row.dwRemoteAddr), row.dwRemotePort);
-        Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+        Socket::new(
+            row.dwOwningPid,
+            &INTERNED_TCP,
+            state_name(row.dwState),
+            local,
+            remote,
+        )
     }));
     let rows = read_table::<MIB_TCP6ROW_OWNER_PID>(tcp(AF_INET6)).context("TCP connections")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
         let remote = (IpAddr::from(row.ucRemoteAddr), row.dwRemotePort);
-        Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+        Socket::new(
+            row.dwOwningPid,
+            &INTERNED_TCP,
+            state_name(row.dwState),
+            local,
+            remote,
+        )
     }));
     // Windows does not know the remote address of UDP sockets
     let rows = read_table::<MIB_UDPROW_OWNER_PID>(udp(AF_INET)).context("UDP sockets")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
-        Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none4)
+        Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none4)
     }));
     let rows = read_table::<MIB_UDP6ROW_OWNER_PID>(udp(AF_INET6)).context("UDP sockets")?;
     sockets.extend(rows.iter().map(|row| {
         let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
-        Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none6)
+        Socket::new(row.dwOwningPid, &INTERNED_UDP, BLANK, local, none6)
     }));
     Ok(sockets)
 }
@@ -446,6 +480,7 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
                 rip,
                 rport: socket.rport,
                 protocol: socket.protocol.clone(),
+                state: socket.state.to_string(),
                 ..Default::default()
             });
         }
@@ -477,6 +512,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "1.2.3.4".to_string(),
             rport: 80,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -495,6 +531,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "5.6.7.8".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -513,6 +550,7 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "9.10.11.12".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
+            state: "ESTABLISHED".to_string(),
             lip_type: Arc::from("PRIVATE"),
             rip_type: Arc::from("PUBLIC"),
             ..Default::default()
@@ -574,15 +612,28 @@ mod tests {
             let none = if ip.is_ipv4() { "0.0.0.0" } else { "::" };
 
             let sockets = get_sockets().unwrap();
-            for (protocol, lport, rip, rport) in [
-                ("TCP", server.port(), none, 0),
-                ("TCP", client_port, &ip.to_string(), server.port()),
-                ("TCP", server.port(), &ip.to_string(), client_port),
-                ("UDP", udp_port, none, 0),
+            for (protocol, state, lport, rip, rport) in [
+                ("TCP", "LISTENING", server.port(), none, 0),
+                (
+                    "TCP",
+                    "ESTABLISHED",
+                    client_port,
+                    &ip.to_string(),
+                    server.port(),
+                ),
+                (
+                    "TCP",
+                    "ESTABLISHED",
+                    server.port(),
+                    &ip.to_string(),
+                    client_port,
+                ),
+                ("UDP", "-", udp_port, none, 0),
             ] {
                 let expected = Socket {
                     pid,
                     protocol: Arc::from(protocol),
+                    state,
                     lip: ip,
                     lport,
                     rip: rip.parse().unwrap(),
@@ -596,7 +647,7 @@ mod tests {
     #[test]
     fn ipv4_connections_of_ipv6_sockets_are_shown_as_ipv4() {
         let mapped = ("::ffff:192.0.2.1".parse().unwrap(), 443u32.to_be() >> 16);
-        let socket = Socket::new(1, &INTERNED_TCP, mapped, mapped);
+        let socket = Socket::new(1, &INTERNED_TCP, "ESTABLISHED", mapped, mapped);
         assert_eq!(socket.rip.to_string(), "192.0.2.1");
         assert_eq!(socket.rport, 443);
     }

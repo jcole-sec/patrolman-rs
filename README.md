@@ -36,7 +36,7 @@ Patrolman is written in **Rust** for performance, safety, and reliability. It us
 
 These data attributes include:
 - Process name and ID
-- Process sockets (local and remote IP/ports, protocol), for IPv4 and IPv6
+- Process sockets (local and remote IP/ports, protocol, and the TCP state such as `LISTENING` or `ESTABLISHED`), for IPv4 and IPv6
 - Process network communication type (such as PUBLIC, PRIVATE or LOOPBACK, and UNSPECIFIED for listening ports)
 - Process path and execution parameters (command line)
 - Process SHA-256 hash
