@@ -55,29 +55,25 @@ is_allowed_file() {
   return 1
 }
 
-# ── Check if a line only matches because of allowlisted content ──────────────
-# Allowlisted strings are masked and the rest of the line is checked again, so an
-# allowlisted value cannot hide another secret on the same line. Only whole values
-# are masked: a longer value that merely contains an allowlisted string is kept.
+# ── Check if every match on a line is allowlisted ────────────────────────────
+# Each match must be a plain assignment (name, "=" or ":", value) whose whole value
+# is allowlisted. Anything else on the line, or a longer value, is still reported.
 is_allowed_content() {
-  local line="$1" pattern="$2" ac masked before after
-  local value_start='[A-Za-z0-9/+_@!#$%^&*-]$' value_end='^[A-Za-z0-9/+=_@!#$%^&*-]'
-  for ac in "${ALLOWED_CONTENT[@]+"${ALLOWED_CONTENT[@]}"}"; do
-    [[ -n "$ac" ]] || continue
-    masked=""
-    while [[ "$line" == *"$ac"* ]]; do
-      before="${line%%"$ac"*}"
-      after="${line#*"$ac"}"
-      if [[ "$masked$before" =~ $value_start || "$after" =~ $value_end ]]; then
-        masked+="$before$ac"
-      else
-        masked+="$before<>"
+  local line="$1" pattern="$2" match value name ac allowed
+  local assignment="^[A-Za-z_-]+[[:space:]]*[=:][[:space:]]*['\"]?\$"
+  while IFS= read -r match; do
+    allowed=0
+    value="${match%[\'\"]}"
+    for ac in "${ALLOWED_CONTENT[@]+"${ALLOWED_CONTENT[@]}"}"; do
+      name="${value%"$ac"}"
+      if [[ -n "$ac" && "$name" != "$value" && "$name" =~ $assignment ]]; then
+        allowed=1
+        break
       fi
-      line="$after"
     done
-    line="$masked$line"
-  done
-  ! grep -qEi "$pattern" <<< "$line"
+    [[ "$allowed" -eq 1 ]] || return 1
+  done < <(grep -oEi "$pattern" <<< "$line")
+  return 0
 }
 
 # ── Secret patterns ──────────────────────────────────────────────────────────
