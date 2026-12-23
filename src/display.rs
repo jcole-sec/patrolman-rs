@@ -159,6 +159,9 @@ fn intel_summary(p: &ProcessData) -> String {
     if p.rip_cti_malware != "-" && !p.rip_cti_malware.is_empty() {
         intel.push("TF:ip");
     }
+    if !p.failed_lookups.is_empty() {
+        intel.push("?"); // not everything could be checked
+    }
 
     if intel.is_empty() {
         "-".to_string()
