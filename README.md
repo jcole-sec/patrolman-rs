@@ -70,6 +70,8 @@ Anomalies are flagged when processes deviate from these baselines (wrong path, w
 
 Names that are easily mistaken for a Windows program are flagged too, such as `scvhost.exe`, `svch0st.exe` or `lsasss.exe`. They differ from one of 22 well-known names by one character or by two swapped ones.
 
+Programs running from folders that every user can write to, but hardly any installed program runs from, are flagged: temporary folders (also `C:\Temp` and `C:\Tmp`), download folders, `C:\Users\Public`, the recycle bin and `C:\PerfLogs`. Installers run from temporary folders for a short time too. Patrolman itself is left out.
+
 Windows programs that are often misused to run or download code are flagged if their command line looks like it:
 
 | Program | Flagged |
