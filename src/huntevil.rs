@@ -1,6 +1,8 @@
 use crate::types::{ProcessData, BLANK};
 use rayon::prelude::*;
 use std::borrow::Cow;
+use std::sync::LazyLock;
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
 // Static flag messages to avoid repeated allocations
 mod flags {
@@ -64,6 +66,33 @@ mod flags {
     pub const TASKHOSTW_WRONG_PARENT: &str = "TaskHostW parent should be svchost.exe";
 }
 
+/// The Windows folder of this computer in lower case, such as `c:\windows`
+static WINDOWS_FOLDER: LazyLock<String> = LazyLock::new(|| {
+    let mut buffer = [0u16; 260];
+    // The environment variable %SystemRoot% could have been changed, so Windows itself is asked
+    let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return "c:\\windows".to_string();
+    }
+    String::from_utf16_lossy(&buffer[..length])
+        .trim_end_matches('\\')
+        .to_lowercase()
+});
+
+/// Bring a lower-case path into the usual form. Windows gives some of its own processes a path
+/// such as `\SystemRoot\System32\smss.exe`.
+fn usual_path(path: String) -> String {
+    if let Some(rest) = path.strip_prefix("\\systemroot\\") {
+        return format!("{}\\{rest}", *WINDOWS_FOLDER);
+    }
+    for prefix in ["\\\\?\\", "\\??\\"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    path
+}
+
 /// Pre-computed lowercase strings for efficient comparison
 struct ProcessContext<'a> {
     pdata: &'a ProcessData,
@@ -77,15 +106,21 @@ impl<'a> ProcessContext<'a> {
     fn new(pdata: &'a ProcessData) -> Self {
         Self {
             pdata,
-            path_lower: Cow::Owned(pdata.ppath.to_lowercase()),
+            path_lower: Cow::Owned(usual_path(pdata.ppath.to_lowercase())),
             pname_lower: Cow::Owned(pdata.pname.to_lowercase()),
             ppid_name_lower: Cow::Owned(pdata.ppid_name.to_lowercase()),
         }
     }
 
     #[inline]
-    fn path_contains(&self, needle: &str) -> bool {
-        self.path_lower.contains(needle)
+    /// Whether the program is directly in this folder below the Windows folder. Comparing the
+    /// whole path also finds imitations, such as `C:\Users\Public\System32\svchost.exe`.
+    fn is_in(&self, folder: &str) -> bool {
+        self.path_lower.rsplit_once('\\').is_some_and(|(found, _)| {
+            found
+                .strip_prefix(WINDOWS_FOLDER.as_str())
+                .is_some_and(|below| below == folder)
+        })
     }
 
     #[inline]
@@ -98,7 +133,7 @@ impl<'a> ProcessContext<'a> {
 
     #[inline]
     fn is_outside_system32(&self) -> bool {
-        is_known(&self.pdata.ppath) && !self.path_contains("\\system32\\")
+        is_known(&self.pdata.ppath) && !self.is_in("\\system32")
     }
 
     #[inline]
@@ -348,10 +383,8 @@ fn check_svchost_process(ctx: &ProcessContext) -> Vec<String> {
 fn check_explorer_process(ctx: &ProcessContext) -> Vec<String> {
     let mut flags = Vec::with_capacity(2);
 
-    // Explorer should be in Windows directory, NOT System32
-    if is_known(&ctx.pdata.ppath)
-        && (!ctx.path_contains("\\windows\\") || ctx.path_contains("\\system32\\"))
-    {
+    // Explorer should be in Windows directory, NOT System32. SysWOW64 has the 32-bit version.
+    if is_known(&ctx.pdata.ppath) && !ctx.is_in("") && !ctx.is_in("\\syswow64") {
         push_flag(&mut flags, flags::EXPLORER_WRONG_PATH);
     }
 
@@ -491,6 +524,59 @@ mod tests {
             };
             assert_eq!(check_process(&wrong).len(), expected, "{name}");
         }
+    }
+
+    fn wrong_path(pname: &str, ppath: &str) -> bool {
+        let pdata = ProcessData {
+            ppath: ppath.to_string(),
+            ..process(pname)
+        };
+        !check_process(&pdata).is_empty()
+    }
+
+    #[test]
+    fn only_the_real_windows_folder_is_accepted() {
+        let windows = WINDOWS_FOLDER.to_uppercase();
+        for path in [
+            format!("{windows}\\System32\\smss.exe"),
+            format!("\\\\?\\{windows}\\system32\\smss.exe"),
+            format!("\\??\\{windows}\\system32\\smss.exe"),
+            "\\SystemRoot\\System32\\smss.exe".to_string(),
+        ] {
+            assert!(!wrong_path("smss.exe", &path), "{path}");
+        }
+        for path in [
+            "C:\\Users\\Public\\System32\\smss.exe".to_string(),
+            "C:\\Temp\\Windows\\System32\\smss.exe".to_string(),
+            "\\\\server\\c$\\windows\\system32\\smss.exe".to_string(),
+            format!("{windows}\\System32\\Tasks\\smss.exe"),
+            format!("{windows}\\SysWOW64\\smss.exe"),
+            format!("{windows}2\\System32\\smss.exe"),
+            format!("{windows}\\smss.exe"),
+            "smss.exe".to_string(),
+        ] {
+            assert!(wrong_path("smss.exe", &path), "{path}");
+        }
+        assert!(!wrong_path(
+            "explorer.exe",
+            &format!("{windows}\\explorer.exe")
+        ));
+        assert!(!wrong_path(
+            "explorer.exe",
+            &format!("{windows}\\SysWOW64\\explorer.exe")
+        ));
+        assert!(wrong_path(
+            "explorer.exe",
+            &format!("{windows}\\System32\\explorer.exe")
+        ));
+        assert!(wrong_path(
+            "explorer.exe",
+            &format!("{windows}\\Temp\\explorer.exe")
+        ));
+        assert!(wrong_path(
+            "explorer.exe",
+            "C:\\Users\\Public\\windows\\explorer.exe"
+        ));
     }
 
     #[test]

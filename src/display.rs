@@ -2,7 +2,7 @@ use anyhow::Result;
 use colored::Colorize;
 use comfy_table::{presets::ASCII_FULL, Attribute, Cell, Color, ContentArrangement, Table};
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use crate::types::ProcessData;
@@ -586,60 +586,58 @@ pub fn write_json_output<P: AsRef<Path>>(process_list: &[ProcessData], path: P) 
 
 /// Write TSV output
 pub fn write_tsv_output<P: AsRef<Path>>(process_list: &[ProcessData], path: P) -> Result<()> {
-    let mut file = File::create(path)?;
-
-    // Header
-    writeln!(
-        file,
-        "{}",
-        [
-            "pid",
-            "pname",
-            "ppid",
-            "ppid_name",
-            "ppath",
-            "puser",
-            "cmdline",
-            "phash",
-            "lip",
-            "lport",
-            "rip",
-            "rport",
-            "protocol",
-            "lip_type",
-            "rip_type",
-            "hunt_flags",
-            "risk_score",
-            "hash_cti_confidence",
-            "hash_cti_threat_type",
-            "hash_cti_malware",
-            "rip_cidr",
-            "rip_netname",
-            "rip_country",
-            "rip_cti_confidence",
-            "rip_cti_threat_type",
-            "rip_cti_malware"
-        ]
-        .join("\t")
-    )?;
-
-    // Data rows
+    let mut file = BufWriter::new(File::create(path)?);
+    let header = tsv_row(&ProcessData::default()).map(|(name, _)| name);
+    writeln!(file, "{}", header.join("\t"))?;
     for pdata in process_list {
-        let flags = pdata.hunt_flags.join("|");
-        writeln!(
-            file,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            pdata.pid, pdata.pname, pdata.ppid, pdata.ppid_name, pdata.ppath,
-            pdata.puser, pdata.cmdline, pdata.phash, pdata.lip, pdata.lport,
-            pdata.rip, pdata.rport, pdata.protocol, pdata.lip_type, pdata.rip_type,
-            flags, pdata.risk_score, pdata.hash_cti_confidence, pdata.hash_cti_threat_type,
-            pdata.hash_cti_malware, pdata.rip_cidr, pdata.rip_netname,
-            pdata.rip_country, pdata.rip_cti_confidence, pdata.rip_cti_threat_type,
-            pdata.rip_cti_malware
-        )?;
+        let values = tsv_row(pdata).map(|(_, value)| tsv_value(&value));
+        writeln!(file, "{}", values.join("\t"))?;
     }
-
+    file.flush()?;
     Ok(())
+}
+
+/// The names and values of a record's columns. New columns go last, so that programs that read
+/// the file by position keep working.
+fn tsv_row(p: &ProcessData) -> [(&'static str, String); 30] {
+    [
+        ("pid", p.pid.to_string()),
+        ("pname", p.pname.clone()),
+        ("ppid", p.ppid.to_string()),
+        ("ppid_name", p.ppid_name.clone()),
+        ("ppath", p.ppath.clone()),
+        ("puser", p.puser.clone()),
+        ("cmdline", p.cmdline.clone()),
+        ("phash", p.phash.clone()),
+        ("lip", p.lip.clone()),
+        ("lport", p.lport.to_string()),
+        ("rip", p.rip.clone()),
+        ("rport", p.rport.to_string()),
+        ("protocol", p.protocol.to_string()),
+        ("lip_type", p.lip_type.to_string()),
+        ("rip_type", p.rip_type.to_string()),
+        ("hunt_flags", p.hunt_flags.join("|")),
+        ("risk_score", p.risk_score.to_string()),
+        ("hash_cti_confidence", p.hash_cti_confidence.clone()),
+        ("hash_cti_threat_type", p.hash_cti_threat_type.clone()),
+        ("hash_cti_malware", p.hash_cti_malware.clone()),
+        ("rip_cidr", p.rip_cidr.clone()),
+        ("rip_netname", p.rip_netname.clone()),
+        ("rip_country", p.rip_country.clone()),
+        ("rip_cti_confidence", p.rip_cti_confidence.clone()),
+        ("rip_cti_threat_type", p.rip_cti_threat_type.clone()),
+        ("rip_cti_malware", p.rip_cti_malware.clone()),
+        ("hash_mb_signature", p.hash_mb_signature.clone()),
+        ("hash_mb_tags", p.hash_mb_tags.clone()),
+        ("hash_mb_file_type", p.hash_mb_file_type.clone()),
+        ("failed_lookups", p.failed_lookups.join("|")),
+    ]
+}
+
+/// Replace tabs and line breaks, which a command line can contain, so that every record stays
+/// on one line with the right number of columns
+fn tsv_value(value: &str) -> String {
+    value.replace(|c: char| c.is_control(), " ")
 }
 
 #[cfg(test)]
@@ -654,6 +652,40 @@ mod tests {
             rip: "0.0.0.0".to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tsv_has_every_field_and_one_line_per_record() {
+        let mut p = listener();
+        p.cmdline = "svc.exe \"a\tb\"\r\n--next".to_string();
+        p.hash_mb_signature = "QakBot".to_string();
+        p.failed_lookups = vec!["RIPE".to_string(), "ThreatFox IP".to_string()];
+        let path = std::env::temp_dir().join(format!("patrolman_test_{}.tsv", std::process::id()));
+        write_tsv_output(&[p.clone(), listener()], &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.len() == rows[0].len()));
+        let value = |name: &str| rows[1][rows[0].iter().position(|n| *n == name).unwrap()];
+        assert_eq!(value("cmdline"), "svc.exe \"a b\"  --next");
+        assert_eq!(value("lport"), "4444");
+        assert_eq!(value("hash_mb_signature"), "QakBot");
+        assert_eq!(value("failed_lookups"), "RIPE|ThreatFox IP");
+
+        // The JSON output has the same fields
+        let json = serde_json::to_value(&p).unwrap();
+        let mut fields: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        let mut columns = rows[0].clone();
+        fields.sort();
+        columns.sort();
+        assert_eq!(columns, fields);
     }
 
     #[test]

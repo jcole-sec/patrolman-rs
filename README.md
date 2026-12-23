@@ -64,7 +64,7 @@ The Hunt Evil function leverages the detection logic outlined in the [SANS DFIR 
 | RuntimeBroker.exe | System32 | svchost.exe | User |
 | taskhostw.exe | System32 | svchost.exe | Varies |
 
-Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.).
+Anomalies are flagged when processes deviate from these baselines (wrong path, wrong parent, wrong user, etc.). The program must be directly in the expected folder of this Windows installation: a copy in `C:\Users\Public\System32` or in a folder below the real `System32` is flagged.
 
 ### CTI Enrichment
 
@@ -75,6 +75,8 @@ The CTI enrichment function checks processes communicating with public remote IP
 - **MalwareBazaar API**: Returns malware signature, file type, and tags for known malicious hashes (requires free API key)
 
 Hash lookups are performed for all processes regardless of network activity.
+
+A lookup is repeated if there was no connection or the service was busy. `api_max_retries` and `api_retry_backoff` in `patrolman.conf` set how often and how fast. Once a service has failed for a whole group of lookups, the rest are tried only once.
 
 If lookups fail, for example because the API key is wrong or a service is busy, the program says which ones and why. The affected records show `?` in the Intel column and list the failed lookups in the `failed_lookups` field of the JSON output, so "nothing found" can be told apart from "not checked".
 
