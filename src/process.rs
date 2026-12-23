@@ -90,7 +90,7 @@ pub fn calculate_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
 }
 
 /// A TCP or UDP socket of a process
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Socket {
     pid: u32,
     protocol: Arc<str>,
@@ -197,6 +197,14 @@ fn get_sockets() -> Result<Vec<Socket>> {
         Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none6)
     }));
     Ok(sockets)
+}
+
+/// Leave out repeated sockets. A process can open the same port several times, for example to
+/// receive multicast messages, and nothing in the results would tell these sockets apart.
+fn distinct(mut sockets: Vec<Socket>) -> Vec<Socket> {
+    let mut seen = HashSet::new();
+    sockets.retain(|socket| seen.insert(socket.clone()));
+    sockets
 }
 
 /// Get the process name from PID using Windows API
@@ -368,7 +376,7 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
     }
 
     let mut sockets: HashMap<u32, Vec<Socket>> = HashMap::new();
-    for socket in get_sockets().context("Could not read the network connections")? {
+    for socket in distinct(get_sockets().context("Could not read the network connections")?) {
         sockets.entry(socket.pid).or_default().push(socket);
     }
 
@@ -591,6 +599,25 @@ mod tests {
                 assert!(sockets.contains(&expected), "{expected:?}");
             }
         }
+    }
+
+    #[test]
+    fn repeated_sockets_are_listed_once() {
+        let socket = |pid, port: u32| {
+            let local = ("0.0.0.0".parse().unwrap(), port);
+            Socket::new(pid, &INTERNED_UDP, local, local)
+        };
+        let sockets = vec![
+            socket(1, 5),
+            socket(1, 5),
+            socket(2, 5),
+            socket(1, 6),
+            socket(1, 5),
+        ];
+        assert_eq!(
+            distinct(sockets),
+            [socket(1, 5), socket(2, 5), socket(1, 6)]
+        );
     }
 
     #[test]
