@@ -19,9 +19,12 @@ pub fn display_banner() {
     println!("{}", banner.bright_cyan());
     println!(
         "{}",
-        "    🛡️  Windows Security Analysis Tool v0.2.0"
-            .bright_white()
-            .bold()
+        concat!(
+            "    🛡️  Windows Security Analysis Tool v",
+            env!("CARGO_PKG_VERSION")
+        )
+        .bright_white()
+        .bold()
     );
     println!(
         "{}",
