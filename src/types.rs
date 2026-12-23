@@ -64,6 +64,23 @@ pub struct ProcessData {
     pub failed_lookups: Vec<String>,
 }
 
+impl ProcessData {
+    /// Whether the record is a connection to another address. Listening ports and UDP sockets
+    /// have none.
+    pub fn has_remote(&self) -> bool {
+        !matches!(self.rip.as_str(), "" | BLANK | "0.0.0.0" | "::")
+    }
+
+    /// The remote address and port, such as `192.0.2.1:443` or `[2001:db8::1]:443`
+    pub fn remote_label(&self) -> String {
+        if self.rip.contains(':') {
+            format!("[{}]:{}", self.rip, self.rport)
+        } else {
+            format!("{}:{}", self.rip, self.rport)
+        }
+    }
+}
+
 // Serialization helpers for Arc<str>
 fn serialize_arc_str<S>(value: &Arc<str>, serializer: S) -> Result<S::Ok, S::Error>
 where

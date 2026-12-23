@@ -256,9 +256,11 @@ impl Services {
     }
 
     async fn ripe(&self, ip: String) -> Result<HashMap<String, String>> {
+        // For many IPv6 addresses, only questions about their network are answered
+        let network = if ip.contains(':') { "/48" } else { "" };
         let request = self
             .client
-            .get(format!("{}?resource={}", self.ripe_url, ip));
+            .get(format!("{}?resource={ip}{network}", self.ripe_url));
         let response: RipeResponse = serde_json::from_value(read_json(request).await?)
             .map_err(|_| anyhow!("unexpected answer"))?;
         Ok(response
@@ -322,10 +324,10 @@ impl Services {
             }
             if let Some(data) = ripe.apply(&p.rip, failed) {
                 let first =
-                    |keys: [&str; 2]| or_blank(&keys.iter().find_map(|k| data.get(*k).cloned()));
-                p.rip_cidr = first(["CIDR", "inetnum"]);
-                p.rip_netname = first(["netname", "NetName"]);
-                p.rip_country = first(["country", "Country"]);
+                    |keys: &[&str]| or_blank(&keys.iter().find_map(|k| data.get(*k).cloned()));
+                p.rip_cidr = first(&["CIDR", "inetnum", "inet6num"]);
+                p.rip_netname = first(&["netname", "NetName"]);
+                p.rip_country = first(&["country", "Country"]);
             }
             if let Some(data) = threatfox_ips.apply(&p.rip, failed) {
                 p.rip_cti_confidence = or_blank(&data.confidence_level.map(|c| c.to_string()));

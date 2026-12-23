@@ -1,18 +1,20 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use sysinfo::System;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, NO_ERROR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-    MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
-use windows::Win32::Networking::WinSock::{AF_INET, IN_ADDR, IN_ADDR_0};
+use windows::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::System::ProcessStatus::K32GetProcessImageFileNameW;
 use windows::Win32::System::Threading::{
@@ -23,14 +25,14 @@ use crate::types::{ProcessData, BLANK, INTERNED_TCP, INTERNED_UDP};
 
 /// Get IP address type (PUBLIC, PRIVATE, LOOPBACK, etc.)
 ///
-/// Listening ports and UDP sockets have the remote address 0.0.0.0, which is UNSPECIFIED.
+/// Listening ports and UDP sockets have the remote address 0.0.0.0 or ::, which is UNSPECIFIED.
 pub fn get_ip_type(ip: &str) -> String {
     if ip == BLANK || ip.is_empty() {
         return BLANK.to_string();
     }
 
     if let Ok(addr) = ip.parse::<IpAddr>() {
-        match addr {
+        match addr.to_canonical() {
             IpAddr::V4(ipv4) => {
                 let [first, second, ..] = ipv4.octets();
                 if ipv4.is_unspecified() {
@@ -59,8 +61,17 @@ pub fn get_ip_type(ip: &str) -> String {
                     "LOOPBACK".to_string()
                 } else if ipv6.is_multicast() {
                     "MULTICAST".to_string()
+                } else if ipv6.is_unique_local() {
+                    "PRIVATE".to_string()
+                } else if ipv6.is_unicast_link_local() {
+                    "LINK_LOCAL".to_string()
+                } else if ipv6.segments()[0] & 0xe000 == 0x2000
+                    || ipv6.segments()[..2] == [0x64, 0xff9b]
+                {
+                    // Internet addresses start with 2 or 3. 64:ff9b:: stands for IPv4 addresses.
+                    "PUBLIC".to_string()
                 } else {
-                    "IPV6".to_string()
+                    "RESERVED".to_string()
                 }
             }
         }
@@ -78,153 +89,114 @@ pub fn calculate_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
     Ok(result.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
-/// Convert Windows IN_ADDR to string IP address
-fn in_addr_to_string(addr: &IN_ADDR) -> String {
-    unsafe {
-        let bytes = addr.S_un.S_addr.to_ne_bytes();
-        format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
+/// A TCP or UDP socket of a process
+#[derive(Debug, Clone, PartialEq)]
+struct Socket {
+    pid: u32,
+    protocol: Arc<str>,
+    lip: IpAddr,
+    lport: u16,
+    rip: IpAddr,
+    rport: u16,
+}
+
+impl Socket {
+    fn new(
+        pid: u32,
+        protocol: &Arc<str>,
+        (lip, lport): (IpAddr, u32),
+        (rip, rport): (IpAddr, u32),
+    ) -> Self {
+        // Ports are in network byte order. Without a remote address, the remote port has no meaning.
+        let port = |port: u32| u16::from_be(port as u16);
+        Self {
+            pid,
+            protocol: protocol.clone(),
+            // An IPv6 socket can have IPv4 connections, with addresses such as ::ffff:192.0.2.1
+            lip: lip.to_canonical(),
+            lport: port(lport),
+            rip: rip.to_canonical(),
+            rport: if rip.is_unspecified() { 0 } else { port(rport) },
+        }
     }
 }
 
-/// Convert port from network byte order to host byte order
-fn ntohs(port: u16) -> u16 {
-    u16::from_be(port)
+/// Convert an IPv4 address of a socket table, which is in network byte order
+fn ipv4(address: u32) -> IpAddr {
+    IpAddr::from(address.to_ne_bytes())
 }
 
-/// Local address, local port, remote address and remote port of each socket, by process ID
-type ConnectionsByPid = HashMap<u32, Vec<(String, u16, String, u16)>>;
-
-/// Get TCP connections for all processes using Windows API
-fn get_tcp_connections() -> Result<ConnectionsByPid> {
-    let mut connections: ConnectionsByPid = HashMap::new();
-
-    unsafe {
-        // First call to get the required buffer size
-        let mut size: u32 = 0;
-        let _ = GetExtendedTcpTable(
-            None,
-            &mut size,
-            false,
-            AF_INET.0 as u32,
-            TCP_TABLE_OWNER_PID_ALL,
-            0,
-        );
-
-        if size == 0 {
-            return Ok(connections);
-        }
-
-        // Allocate buffer and get the actual table
+/// Read a socket table of Windows. `get` calls the function that fills a buffer of the given
+/// size, or sets the size that is needed. `Row` must be the type of the rows it returns.
+fn read_table<Row: Copy>(get: impl Fn(Option<*mut c_void>, &mut u32) -> u32) -> Result<Vec<Row>> {
+    let mut size = 0;
+    get(None, &mut size);
+    // New sockets can make the table larger between the calls
+    for _ in 0..10 {
+        size += 4096;
         let mut buffer = vec![0u8; size as usize];
-        let result = GetExtendedTcpTable(
-            Some(buffer.as_mut_ptr() as *mut _),
-            &mut size,
-            false,
-            AF_INET.0 as u32,
-            TCP_TABLE_OWNER_PID_ALL,
-            0,
-        );
-
+        let result = get(Some(buffer.as_mut_ptr().cast()), &mut size);
+        if result == ERROR_INSUFFICIENT_BUFFER.0 {
+            continue;
+        }
         if result != NO_ERROR.0 {
-            return Ok(connections);
+            bail!("Windows error {result}");
         }
-
-        let table = &*(buffer.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
-        let entries = std::slice::from_raw_parts(
-            &table.table[0] as *const MIB_TCPROW_OWNER_PID,
-            table.dwNumEntries as usize,
-        );
-
-        for entry in entries {
-            let pid = entry.dwOwningPid;
-            let local_addr = IN_ADDR {
-                S_un: IN_ADDR_0 {
-                    S_addr: entry.dwLocalAddr,
-                },
-            };
-            let remote_addr = IN_ADDR {
-                S_un: IN_ADDR_0 {
-                    S_addr: entry.dwRemoteAddr,
-                },
-            };
-
-            let lip = in_addr_to_string(&local_addr);
-            let lport = ntohs(entry.dwLocalPort as u16);
-            let rip = in_addr_to_string(&remote_addr);
-            let rport = ntohs(entry.dwRemotePort as u16);
-
-            connections
-                .entry(pid)
-                .or_default()
-                .push((lip, lport, rip, rport));
-        }
+        // The number of rows, followed by the rows
+        let (count, rows) = buffer.split_at(size_of::<u32>());
+        let count = u32::from_ne_bytes(count.try_into()?) as usize;
+        return Ok(rows
+            .chunks_exact(size_of::<Row>())
+            .take(count)
+            // The rows are plain numbers, so any bytes are valid
+            .map(|row| unsafe { row.as_ptr().cast::<Row>().read_unaligned() })
+            .collect());
     }
-
-    Ok(connections)
+    bail!("the table keeps growing")
 }
 
-/// Get UDP connections for all processes using Windows API
-fn get_udp_connections() -> Result<ConnectionsByPid> {
-    let mut connections: ConnectionsByPid = HashMap::new();
-
-    unsafe {
-        // First call to get the required buffer size
-        let mut size: u32 = 0;
-        let _ = GetExtendedUdpTable(
-            None,
-            &mut size,
-            false,
-            AF_INET.0 as u32,
-            UDP_TABLE_OWNER_PID,
-            0,
-        );
-
-        if size == 0 {
-            return Ok(connections);
+/// Get the TCP and UDP sockets of all processes, for IPv4 and IPv6
+fn get_sockets() -> Result<Vec<Socket>> {
+    let tcp = |family: ADDRESS_FAMILY| {
+        move |table: Option<*mut c_void>, size: &mut u32| unsafe {
+            let family = family.0.into();
+            GetExtendedTcpTable(table, size, false, family, TCP_TABLE_OWNER_PID_ALL, 0)
         }
-
-        // Allocate buffer and get the actual table
-        let mut buffer = vec![0u8; size as usize];
-        let result = GetExtendedUdpTable(
-            Some(buffer.as_mut_ptr() as *mut _),
-            &mut size,
-            false,
-            AF_INET.0 as u32,
-            UDP_TABLE_OWNER_PID,
-            0,
-        );
-
-        if result != NO_ERROR.0 {
-            return Ok(connections);
+    };
+    let udp = |family: ADDRESS_FAMILY| {
+        move |table: Option<*mut c_void>, size: &mut u32| unsafe {
+            let family = family.0.into();
+            GetExtendedUdpTable(table, size, false, family, UDP_TABLE_OWNER_PID, 0)
         }
+    };
+    let none4 = (IpAddr::from([0u8; 4]), 0);
+    let none6 = (IpAddr::from([0u8; 16]), 0);
 
-        let table = &*(buffer.as_ptr() as *const MIB_UDPTABLE_OWNER_PID);
-        let entries = std::slice::from_raw_parts(
-            &table.table[0] as *const MIB_UDPROW_OWNER_PID,
-            table.dwNumEntries as usize,
-        );
-
-        for entry in entries {
-            let pid = entry.dwOwningPid;
-            let local_addr = IN_ADDR {
-                S_un: IN_ADDR_0 {
-                    S_addr: entry.dwLocalAddr,
-                },
-            };
-
-            let lip = in_addr_to_string(&local_addr);
-            let lport = ntohs(entry.dwLocalPort as u16);
-            let rip = "0.0.0.0".to_string(); // UDP has no remote address in listening state
-            let rport = 0;
-
-            connections
-                .entry(pid)
-                .or_default()
-                .push((lip, lport, rip, rport));
-        }
-    }
-
-    Ok(connections)
+    let mut sockets = Vec::new();
+    let rows = read_table::<MIB_TCPROW_OWNER_PID>(tcp(AF_INET)).context("TCP connections")?;
+    sockets.extend(rows.iter().map(|row| {
+        let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
+        let remote = (ipv4(row.dwRemoteAddr), row.dwRemotePort);
+        Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+    }));
+    let rows = read_table::<MIB_TCP6ROW_OWNER_PID>(tcp(AF_INET6)).context("TCP connections")?;
+    sockets.extend(rows.iter().map(|row| {
+        let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
+        let remote = (IpAddr::from(row.ucRemoteAddr), row.dwRemotePort);
+        Socket::new(row.dwOwningPid, &INTERNED_TCP, local, remote)
+    }));
+    // Windows does not know the remote address of UDP sockets
+    let rows = read_table::<MIB_UDPROW_OWNER_PID>(udp(AF_INET)).context("UDP sockets")?;
+    sockets.extend(rows.iter().map(|row| {
+        let local = (ipv4(row.dwLocalAddr), row.dwLocalPort);
+        Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none4)
+    }));
+    let rows = read_table::<MIB_UDP6ROW_OWNER_PID>(udp(AF_INET6)).context("UDP sockets")?;
+    sockets.extend(rows.iter().map(|row| {
+        let local = (IpAddr::from(row.ucLocalAddr), row.dwLocalPort);
+        Socket::new(row.dwOwningPid, &INTERNED_UDP, local, none6)
+    }));
+    Ok(sockets)
 }
 
 /// Get the process name from PID using Windows API
@@ -395,9 +367,10 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
         pid_to_name.insert(pid.as_u32(), process.name().to_string_lossy().to_string());
     }
 
-    // Get all TCP and UDP connections using Windows API
-    let tcp_connections = get_tcp_connections().unwrap_or_default();
-    let udp_connections = get_udp_connections().unwrap_or_default();
+    let mut sockets: HashMap<u32, Vec<Socket>> = HashMap::new();
+    for socket in get_sockets().context("Could not read the network connections")? {
+        sockets.entry(socket.pid).or_default().push(socket);
+    }
 
     // Collect unique executable paths for parallel hashing
     let unique_paths: HashSet<PathBuf> = system
@@ -454,62 +427,27 @@ pub async fn get_process_list(include_test_data: bool) -> Result<Vec<ProcessData
             BLANK.to_string()
         };
 
-        // Process TCP connections
-        if let Some(connections) = tcp_connections.get(&pid_u32) {
-            for (lip, lport, rip, rport) in connections {
-                let lip_type_str = get_ip_type(lip);
-                let rip_type_str = get_ip_type(rip);
-
-                let pdata = ProcessData {
-                    pid: pid_u32,
-                    pname: pname.clone(),
-                    ppid: parent_pid,
-                    ppid_name: ppid_name.clone(),
-                    ppath: ppath.clone(),
-                    puser: puser.clone(),
-                    cmdline: cmdline.clone(),
-                    phash: phash.clone(),
-                    lip: lip.clone(),
-                    lport: *lport,
-                    rip: rip.clone(),
-                    rport: *rport,
-                    protocol: INTERNED_TCP.clone(),
-                    lip_type: std::sync::Arc::from(lip_type_str.as_str()),
-                    rip_type: std::sync::Arc::from(rip_type_str.as_str()),
-                    ..Default::default()
-                };
-
-                process_list.push(pdata);
-            }
-        }
-
-        // Process UDP connections
-        if let Some(connections) = udp_connections.get(&pid_u32) {
-            for (lip, lport, rip, rport) in connections {
-                let lip_type_str = get_ip_type(lip);
-                let rip_type_str = get_ip_type(rip);
-
-                let pdata = ProcessData {
-                    pid: pid_u32,
-                    pname: pname.clone(),
-                    ppid: parent_pid,
-                    ppid_name: ppid_name.clone(),
-                    ppath: ppath.clone(),
-                    puser: puser.clone(),
-                    cmdline: cmdline.clone(),
-                    phash: phash.clone(),
-                    lip: lip.clone(),
-                    lport: *lport,
-                    rip: rip.clone(),
-                    rport: *rport,
-                    protocol: INTERNED_UDP.clone(),
-                    lip_type: std::sync::Arc::from(lip_type_str.as_str()),
-                    rip_type: std::sync::Arc::from(rip_type_str.as_str()),
-                    ..Default::default()
-                };
-
-                process_list.push(pdata);
-            }
+        for socket in sockets.get(&pid_u32).into_iter().flatten() {
+            let lip = socket.lip.to_string();
+            let rip = socket.rip.to_string();
+            process_list.push(ProcessData {
+                pid: pid_u32,
+                pname: pname.clone(),
+                ppid: parent_pid,
+                ppid_name: ppid_name.clone(),
+                ppath: ppath.clone(),
+                puser: puser.clone(),
+                cmdline: cmdline.clone(),
+                phash: phash.clone(),
+                lip_type: Arc::from(get_ip_type(&lip)),
+                rip_type: Arc::from(get_ip_type(&rip)),
+                lip,
+                lport: socket.lport,
+                rip,
+                rport: socket.rport,
+                protocol: socket.protocol.clone(),
+                ..Default::default()
+            });
         }
     }
 
@@ -539,8 +477,8 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "1.2.3.4".to_string(),
             rport: 80,
             protocol: INTERNED_TCP.clone(),
-            lip_type: std::sync::Arc::from("PRIVATE"),
-            rip_type: std::sync::Arc::from("PUBLIC"),
+            lip_type: Arc::from("PRIVATE"),
+            rip_type: Arc::from("PUBLIC"),
             ..Default::default()
         },
         ProcessData {
@@ -557,8 +495,8 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "5.6.7.8".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
-            lip_type: std::sync::Arc::from("PRIVATE"),
-            rip_type: std::sync::Arc::from("PUBLIC"),
+            lip_type: Arc::from("PRIVATE"),
+            rip_type: Arc::from("PUBLIC"),
             ..Default::default()
         },
         ProcessData {
@@ -575,8 +513,8 @@ fn get_test_data() -> Vec<ProcessData> {
             rip: "9.10.11.12".to_string(),
             rport: 443,
             protocol: INTERNED_TCP.clone(),
-            lip_type: std::sync::Arc::from("PRIVATE"),
-            rip_type: std::sync::Arc::from("PUBLIC"),
+            lip_type: Arc::from("PRIVATE"),
+            rip_type: Arc::from("PUBLIC"),
             ..Default::default()
         },
     ]
@@ -597,6 +535,15 @@ mod tests {
             ("::", "UNSPECIFIED"),
             ("127.0.0.1", "LOOPBACK"),
             ("::1", "LOOPBACK"),
+            ("2001:4860:4860::8888", "PUBLIC"),
+            ("3fff::1", "PUBLIC"),
+            ("64:ff9b::808:808", "PUBLIC"),
+            ("::ffff:8.8.8.8", "PUBLIC"),
+            ("::ffff:10.1.2.3", "PRIVATE"),
+            ("fd00::1", "PRIVATE"),
+            ("fe80::1", "LINK_LOCAL"),
+            ("ff02::fb", "MULTICAST"),
+            ("4000::1", "RESERVED"),
             ("10.1.2.3", "PRIVATE"),
             ("172.16.0.1", "PRIVATE"),
             ("192.168.1.1", "PRIVATE"),
@@ -611,6 +558,78 @@ mod tests {
         ] {
             assert_eq!(get_ip_type(ip), expected, "{ip}");
         }
+    }
+
+    #[test]
+    fn own_sockets_are_found() {
+        let pid = std::process::id();
+        for ip in ["127.0.0.1", "::1"] {
+            let ip: IpAddr = ip.parse().unwrap();
+            let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
+            let server = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(server).unwrap();
+            let client_port = client.local_addr().unwrap().port();
+            let udp = std::net::UdpSocket::bind((ip, 0)).unwrap();
+            let udp_port = udp.local_addr().unwrap().port();
+            let none = if ip.is_ipv4() { "0.0.0.0" } else { "::" };
+
+            let sockets = get_sockets().unwrap();
+            for (protocol, lport, rip, rport) in [
+                ("TCP", server.port(), none, 0),
+                ("TCP", client_port, &ip.to_string(), server.port()),
+                ("TCP", server.port(), &ip.to_string(), client_port),
+                ("UDP", udp_port, none, 0),
+            ] {
+                let expected = Socket {
+                    pid,
+                    protocol: Arc::from(protocol),
+                    lip: ip,
+                    lport,
+                    rip: rip.parse().unwrap(),
+                    rport,
+                };
+                assert!(sockets.contains(&expected), "{expected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ipv4_connections_of_ipv6_sockets_are_shown_as_ipv4() {
+        let mapped = ("::ffff:192.0.2.1".parse().unwrap(), 443u32.to_be() >> 16);
+        let socket = Socket::new(1, &INTERNED_TCP, mapped, mapped);
+        assert_eq!(socket.rip.to_string(), "192.0.2.1");
+        assert_eq!(socket.rport, 443);
+    }
+
+    #[test]
+    fn tables_that_grow_or_cannot_be_read_are_handled() {
+        let calls = std::cell::Cell::new(0);
+        let rows = read_table::<u32>(|table, size| {
+            calls.set(calls.get() + 1);
+            let needed = 10_000 * calls.get();
+            if *size < needed {
+                *size = needed;
+                return ERROR_INSUFFICIENT_BUFFER.0;
+            }
+            let values = [2u32, 7, 8, 9];
+            unsafe { table.unwrap().cast::<[u32; 4]>().write_unaligned(values) };
+            NO_ERROR.0
+        });
+        // Each call needs more than the one before said, so this never works
+        assert!(rows.is_err());
+
+        let rows = read_table::<u32>(|table, size| {
+            if *size < 5000 {
+                *size = 5000;
+                return ERROR_INSUFFICIENT_BUFFER.0;
+            }
+            let values = [2u32, 7, 8, 9];
+            unsafe { table.unwrap().cast::<[u32; 4]>().write_unaligned(values) };
+            NO_ERROR.0
+        });
+        assert_eq!(rows.unwrap(), [7, 8]);
+
+        assert!(read_table::<u32>(|_, _| 5).is_err());
     }
 
     #[test]

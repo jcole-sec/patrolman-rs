@@ -68,7 +68,7 @@ fn count_unreadable(records: &[ProcessData]) -> usize {
 /// local endpoint, so each port a process opens is tracked separately. Connections are
 /// keyed by remote endpoint, so reconnecting from another ephemeral port is not a change.
 fn snapshot_key(p: &ProcessData) -> String {
-    if p.rip == "0.0.0.0" || p.rip == "-" {
+    if !p.has_remote() {
         format!(
             "{}|{}|{}|local|{}|{}",
             p.pid, p.pname, p.protocol, p.lip, p.lport
@@ -269,10 +269,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
 
     // Track metrics for summary
     let processes_with_hashes = huntevil_list.iter().filter(|p| p.phash != "-").count();
-    let processes_with_public_ips = huntevil_list
-        .iter()
-        .filter(|p| p.rip != "-" && p.rip != "0.0.0.0")
-        .count();
+    let processes_with_public_ips = huntevil_list.iter().filter(|p| p.has_remote()).count();
 
     // Phase 3: CTI enrichment
     let enriched_list = if args.no_lookup {
@@ -291,7 +288,7 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
         .len();
     let unique_ips = enriched_list
         .iter()
-        .filter(|p| p.rip != "-" && p.rip != "0.0.0.0")
+        .filter(|p| p.has_remote())
         .map(|p| p.rip.as_str())
         .collect::<std::collections::HashSet<_>>()
         .len();
@@ -436,7 +433,7 @@ async fn main() -> Result<()> {
                 .len();
             let unique_ips = final_list
                 .iter()
-                .filter(|p| p.rip != "-" && p.rip != "0.0.0.0")
+                .filter(|p| p.has_remote())
                 .map(|p| p.rip.as_str())
                 .collect::<HashSet<_>>()
                 .len();
