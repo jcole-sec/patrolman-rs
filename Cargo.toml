@@ -8,8 +8,8 @@ license = "MIT"
 
 [dependencies]
 # Process enumeration and system info
-sysinfo = "0.38.4"
-windows = { version = "0.62.2", features = [
+sysinfo = "0.40.5"
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_System_ProcessStatus",
@@ -36,7 +36,7 @@ clap = { version = "4.5", features = ["derive"] }
 
 # Terminal output
 colored = "3.1.1"
-comfy-table = "7.1"
+comfy-table = "8.0"
 terminal_size = "0.4"
 
 # Logging
