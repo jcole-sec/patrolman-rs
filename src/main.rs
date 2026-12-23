@@ -290,16 +290,10 @@ async fn execute_scan(args: &Args, config: &Config) -> Result<(Vec<ProcessData>,
 
     // Display export banner
     if !exports.is_empty() {
-        println!("\n{}", "[✓] Results exported:".green().bold());
+        println!("\n{}", "[+] Results exported:".green().bold());
         for (format, path, count) in exports {
-            let icon = match format {
-                "JSON" => "📄",
-                "TSV" => "📊",
-                _ => "📁",
-            };
             println!(
-                "    {} {}: {} ({} processes)",
-                icon,
+                "    {}: {} ({} processes)",
                 format,
                 path.bright_white(),
                 count
@@ -434,7 +428,7 @@ async fn main() -> Result<()> {
             if start_time.elapsed() >= limit {
                 println!(
                     "{}",
-                    "[✓] Continuous mode duration reached. Exiting.".green()
+                    "[+] Continuous mode duration reached. Exiting.".green()
                 );
                 break;
             }
@@ -451,7 +445,7 @@ async fn main() -> Result<()> {
 
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
-                println!("{}", "[✓] Shutdown signal received. Exiting continuous mode.".yellow());
+                println!("{}", "[+] Shutdown signal received. Exiting continuous mode.".yellow());
                 break;
             }
             _ = tokio::time::sleep(Duration::from_secs(args.interval)) => {}
@@ -592,5 +586,52 @@ mod tests {
             "risk, flags, IP intel changed"
         );
         assert_eq!(changes[&snapshot_key(&after[1])], "new");
+    }
+
+    /// Source, documentation and workflows stay plain ASCII: no emoji or typographic symbols
+    #[test]
+    fn repository_text_files_are_plain_ascii() {
+        fn collect(path: &std::path::Path, files: &mut Vec<PathBuf>) {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    collect(&entry.unwrap().path(), files);
+                }
+            } else {
+                files.push(path.to_path_buf());
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for name in [
+            ".cargo",
+            ".github",
+            "src",
+            ".gitignore",
+            "build.rs",
+            "Cargo.toml",
+            "patrolman.conf.example",
+            "README.md",
+        ] {
+            let path = root.join(name);
+            assert!(path.exists(), "{name} is missing: update this list");
+            collect(&path, &mut files);
+        }
+
+        let mut found = Vec::new();
+        for file in files {
+            let name = file.strip_prefix(root).unwrap().display().to_string();
+            let bytes = std::fs::read(&file).unwrap();
+            for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+                if !line.is_ascii() {
+                    found.push(format!("{}:{}", name, index + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "characters outside plain ASCII in {}",
+            found.join(", ")
+        );
     }
 }

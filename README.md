@@ -8,7 +8,7 @@
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
     Windows Security Analysis Tool v2.2.0
-    Hunt Evil • CTI Enrichment • Network Forensics
+    Hunt Evil | CTI Enrichment | Network Forensics
 ```
 
 ## What?
@@ -161,20 +161,20 @@ The workflow updates the version in `Cargo.toml`, `Cargo.lock` and this README, 
 
 ```
 patrolman/
-├── src/
-│   ├── main.rs           # Entry point & orchestration
-│   ├── args.rs           # CLI argument parsing (clap)
-│   ├── config.rs         # Configuration file handling
-│   ├── types.rs          # ProcessData struct & constants
-│   ├── process.rs        # Process enumeration & hashing
-│   ├── huntevil.rs       # SANS Hunt Evil anomaly detection
-│   ├── cti_enrichment.rs # ThreatFox, MalwareBazaar, RIPE APIs
-│   └── display.rs        # Console output & formatting
-├── assets/
-│   └── Users-Police-icon.ico  # Application icon
-├── build.rs              # Windows resource embedding
-├── Cargo.toml            # Dependencies & metadata
-└── patrolman.conf        # Runtime configuration
+|-- src/
+|   |-- main.rs           # Entry point & orchestration
+|   |-- args.rs           # CLI argument parsing (clap)
+|   |-- config.rs         # Configuration file handling
+|   |-- types.rs          # ProcessData struct & constants
+|   |-- process.rs        # Process enumeration & hashing
+|   |-- huntevil.rs       # SANS Hunt Evil anomaly detection
+|   |-- cti_enrichment.rs # ThreatFox, MalwareBazaar, RIPE APIs
+|   `-- display.rs        # Console output & formatting
+|-- assets/
+|   `-- Users-Police-icon.ico  # Application icon
+|-- build.rs              # Windows resource embedding
+|-- Cargo.toml            # Dependencies & metadata
+`-- patrolman.conf        # Runtime configuration
 ```
 
 ### Configure ThreatFox API Key (Optional)
@@ -283,24 +283,26 @@ Options:
  / ____/ /_/ / /_/ /  / /_/ / / / / / / / /_/ / / / /
 /_/    \__,_/\__/_/   \____/_/_/ /_/ /_/\__,_/_/ /_/
 
-    🛡️  Windows Security Analysis Tool v2.2.0
+    Windows Security Analysis Tool v2.2.0
+    Hunt Evil | CTI Enrichment | Network Forensics
 
-▶ Networked process enumeration
-✓ Networked process enumeration (156 items)
-▶ Process anomaly detection (Hunt Evil)
-✓ Process anomaly detection (12 items)
-▶ Cyber Threat Intelligence enrichment
-✓ CTI enrichment (ThreatFox + MalwareBazaar + RIPE) (0 items)
+[*] Networked process enumeration
+[+] Networked process enumeration (156 items)
+[*] Process anomaly detection (Hunt Evil)
+[+] Process anomaly detection (12 items)
+[*] Cyber Threat Intelligence enrichment
+[+] CTI enrichment (ThreatFox + MalwareBazaar + RIPE) (0 items)
 
-╔══════════════════════════════════════════════════════════════════════════════╗
-║                           📊 SCAN SUMMARY                                    ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║ 🖥️  HOSTNAME              ⏱️  2026-01-31 16:49:22                            ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║ 📋 Processes: 156          🚩 Hunt Evil Flags: 12                            ║
-║ 🌐 Public IPs: 89          🔐 Unique Hashes: 42                              ║
-║ ☠️  Threat Hits: 0         🦠 MalwareBazaar: 0                               ║
-╚══════════════════════════════════════════════════════════════════════════════╝
++==============================================================================+
+| SCAN SUMMARY                                                                 |
++==============================================================================+
+| Triage-first metrics overview                                                |
++==============================================================================+
+| Processes: 156    Hunt Evil Flags: 12                                        |
+| Public IPs: 89    Unique Hashes: 42                                          |
+| Threat Hits: 0    MalwareBazaar: 0                                           |
+| Dedup Savings: 150 API calls saved    IP Lookups: 53 unique                  |
++==============================================================================+
 ```
 
 
@@ -308,14 +310,13 @@ Options:
 
 ### Data Pipeline
 
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Enumeration   │──▶│   Hunt Evil     │───▶│ CTI Enrichment  │──▶│     Output      │
-│                 │    │                 │    │                 │    │                 │
-│ • sysinfo crate │    │ • SANS baselines│    │ • ThreatFox     │    │ • JSON/TSV      │
-│ • Windows APIs  │    │ • Path checks   │    │ • MalwareBazaar │    │ • Console table │
-│ • SHA-256 hash  │    │ • Parent checks │    │ • RIPE Stat     │    │ • Threat panel  │
-└─────────────────┘    └─────────────────┘    └─────────────────┘    └─────────────────┘
+```mermaid
+flowchart LR
+    A["Enumeration<br>sysinfo crate<br>Windows APIs<br>SHA-256 hash"]
+    B["Hunt Evil<br>SANS baselines<br>Path checks<br>Parent checks"]
+    C["CTI Enrichment<br>ThreatFox<br>MalwareBazaar<br>RIPE Stat"]
+    D["Output<br>JSON/TSV<br>Console table<br>Threat panel"]
+    A --> B --> C --> D
 ```
 
 ### Performance Optimizations
