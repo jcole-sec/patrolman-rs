@@ -76,6 +76,7 @@ struct RecordState {
     hash_cti_malware: String,
     hash_mb_signature: String,
     rip_cti_malware: String,
+    failed_lookups: Vec<String>,
     path: String,
     user: String,
 }
@@ -88,6 +89,7 @@ impl RecordState {
             hash_cti_malware: p.hash_cti_malware.clone(),
             hash_mb_signature: p.hash_mb_signature.clone(),
             rip_cti_malware: p.rip_cti_malware.clone(),
+            failed_lookups: p.failed_lookups.clone(),
             path: p.ppath.clone(),
             user: p.puser.clone(),
         }
@@ -106,6 +108,10 @@ impl RecordState {
                     || self.hash_mb_signature != previous.hash_mb_signature,
             ),
             ("IP intel", self.rip_cti_malware != previous.rip_cti_malware),
+            (
+                "failed lookups",
+                self.failed_lookups != previous.failed_lookups,
+            ),
         ];
         let changed: Vec<&str> = fields
             .iter()
@@ -573,6 +579,21 @@ mod tests {
 
         assert_eq!(delta.changed_count, 1);
         assert_eq!(changed.values().collect::<Vec<_>>(), vec!["user changed"]);
+    }
+
+    #[test]
+    fn reports_when_lookups_start_or_stop_failing() {
+        let known = record(1, "8.8.8.8", 0);
+        let mut unknown = known.clone();
+        unknown.failed_lookups = vec!["RIPE".to_string()];
+        for (before, after) in [(&known, &unknown), (&unknown, &known)] {
+            let (_, previous, _) = compute_delta(&HashMap::new(), std::slice::from_ref(before));
+            let (_, _, changed) = compute_delta(&previous, std::slice::from_ref(after));
+            assert_eq!(
+                changed.values().collect::<Vec<_>>(),
+                vec!["failed lookups changed"]
+            );
+        }
     }
 
     #[test]
