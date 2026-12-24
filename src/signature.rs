@@ -43,25 +43,30 @@ pub fn check_signature(path: &Path) -> &'static str {
     let handle = HANDLE(file.as_raw_handle());
 
     let result = verify_file(name, handle);
-    if result == 0
-        || [w!("SHA256"), w!("SHA1")]
-            .into_iter()
-            .any(|algorithm| is_in_valid_catalog(name, handle, algorithm))
-    {
+    if result == 0 {
         return VALID;
     }
-    if result == TRUST_E_BAD_DIGEST.0 {
-        CHANGED
-    } else if [
+    let in_catalog = [w!("SHA256"), w!("SHA1")]
+        .into_iter()
+        .filter_map(|algorithm| check_catalogs(name, handle, algorithm))
+        .max();
+    describe(result, in_catalog)
+}
+
+/// Combine the error for the signature inside a file with what its catalogs say: whether one of
+/// them is valid, or `None` if the file is in no catalog
+fn describe(error: i32, in_catalog: Option<bool>) -> &'static str {
+    let not_signed = [
         TRUST_E_NOSIGNATURE.0,
         TRUST_E_PROVIDER_UNKNOWN.0,
         TRUST_E_SUBJECT_FORM_UNKNOWN.0,
     ]
-    .contains(&result)
-    {
-        NONE
-    } else {
-        NOT_TRUSTED
+    .contains(&error);
+    match in_catalog {
+        Some(true) => VALID,
+        _ if error == TRUST_E_BAD_DIGEST.0 => CHANGED,
+        None if not_signed => NONE,
+        _ => NOT_TRUSTED,
     }
 }
 
@@ -80,11 +85,12 @@ fn verify_file(name: PCWSTR, file: HANDLE) -> i32 {
     unsafe { verify(WTD_CHOICE_FILE, subject) }
 }
 
-/// Whether the hash of a file is in a catalog with a valid signature
-fn is_in_valid_catalog(name: PCWSTR, file: HANDLE, algorithm: PCWSTR) -> bool {
+/// Look for catalogs with the hash of a file. Returns whether one of them has a valid signature,
+/// or `None` if there are none.
+fn check_catalogs(name: PCWSTR, file: HANDLE, algorithm: PCWSTR) -> Option<bool> {
     let mut admin = 0isize;
     if unsafe { CryptCATAdminAcquireContext2(&mut admin, None, algorithm, None, None) }.is_err() {
-        return false;
+        return None;
     }
     let mut hash = [0u8; 64];
     let mut length = hash.len() as u32;
@@ -97,7 +103,7 @@ fn is_in_valid_catalog(name: PCWSTR, file: HANDLE, algorithm: PCWSTR) -> bool {
             None,
         )
     };
-    let mut valid = false;
+    let mut valid = None;
     if hashed.is_ok() {
         let hash = &mut hash[..length as usize];
         // The hash can be in several catalogs. Asking for the next one releases the previous one.
@@ -108,8 +114,8 @@ fn is_in_valid_catalog(name: PCWSTR, file: HANDLE, algorithm: PCWSTR) -> bool {
             if catalog == 0 {
                 break;
             }
-            if verify_catalog(name, file, admin, catalog, hash) == Some(0) {
-                valid = true;
+            valid = Some(verify_catalog(name, file, admin, catalog, hash) == Some(0));
+            if valid == Some(true) {
                 unsafe {
                     let _ = CryptCATAdminReleaseCatalogContext(admin, catalog, 0);
                 }
@@ -201,6 +207,27 @@ mod tests {
             "System32\\whoami.exe",
         ] {
             assert_eq!(check_signature(&windows_file(name)), VALID, "{name}");
+        }
+    }
+
+    #[test]
+    fn signatures_in_files_and_catalogs_are_combined() {
+        let self_made = -2146762487; // CERT_E_UNTRUSTEDROOT
+        for (error, in_catalog, expected) in [
+            (TRUST_E_NOSIGNATURE.0, None, NONE),
+            (TRUST_E_NOSIGNATURE.0, Some(false), NOT_TRUSTED),
+            (TRUST_E_NOSIGNATURE.0, Some(true), VALID),
+            (TRUST_E_SUBJECT_FORM_UNKNOWN.0, None, NONE),
+            (TRUST_E_BAD_DIGEST.0, None, CHANGED),
+            (TRUST_E_BAD_DIGEST.0, Some(false), CHANGED),
+            (self_made, None, NOT_TRUSTED),
+            (self_made, Some(true), VALID),
+        ] {
+            assert_eq!(
+                describe(error, in_catalog),
+                expected,
+                "{error} {in_catalog:?}"
+            );
         }
     }
 
