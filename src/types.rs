@@ -82,6 +82,7 @@ impl ProcessData {
             &self.hash_cti_malware,
             &self.rip_cti_malware,
             &self.hash_mb_file_type,
+            &self.hash_mb_signature,
         ]
         .into_iter()
         .any(|value| !matches!(value.as_str(), "" | BLANK))

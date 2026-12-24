@@ -94,9 +94,14 @@ fn describe_process(records: &[&ProcessData], reported: &mut HashSet<String>) ->
     let mut findings: Vec<String> = Vec::new();
     for p in records {
         let anomalies = p.hunt_flags.iter().map(|flag| format!("Anomaly: {flag}"));
+        // MalwareBazaar does not know the name of every malware file
+        let bazaar = match p.hash_mb_signature.as_str() {
+            "" | BLANK => &p.hash_mb_file_type,
+            _ => &p.hash_mb_signature,
+        };
         let matches = [
             ("ThreatFox, file", &p.hash_cti_malware, None),
-            ("MalwareBazaar, file", &p.hash_mb_file_type, None),
+            ("MalwareBazaar, file", bazaar, None),
             ("ThreatFox, remote IP", &p.rip_cti_malware, Some(&p.rip)),
         ]
         .into_iter()
@@ -176,6 +181,23 @@ mod tests {
                  Risk score: 0\nPath: -\nUser: -\nParent: - (PID 0)\nSHA-256: -",
             ]
         );
+    }
+
+    #[test]
+    fn malware_files_are_named_if_possible() {
+        for (signature, file_type, expected) in [
+            ("QakBot", "exe", "Malware: QakBot (MalwareBazaar, file)"),
+            ("QakBot", BLANK, "Malware: QakBot (MalwareBazaar, file)"),
+            (BLANK, "exe", "Malware: exe (MalwareBazaar, file)"),
+        ] {
+            let p = ProcessData {
+                hash_mb_signature: signature.to_string(),
+                hash_mb_file_type: file_type.to_string(),
+                ..record(1, &[])
+            };
+            let events = new_events(&[p], &mut HashSet::new());
+            assert_eq!(events[0].lines().nth(1), Some(expected));
+        }
     }
 
     #[test]

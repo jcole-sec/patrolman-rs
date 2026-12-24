@@ -578,6 +578,7 @@ mod tests {
             hash_cti_malware: String::new(),
             rip_cti_malware: String::new(),
             hash_mb_file_type: String::new(),
+            hash_mb_signature: String::new(),
             ..clean.clone()
         };
         assert!(!clean.has_finding() && !empty.has_finding());
@@ -586,10 +587,11 @@ mod tests {
         flagged.hunt_flags = vec!["LSASS parent should be WinInit".to_string()];
         assert!(flagged.has_finding() && !flagged.has_malware());
 
-        let set: [fn(&mut ProcessData) -> &mut String; 3] = [
+        let set: [fn(&mut ProcessData) -> &mut String; 4] = [
             |p| &mut p.hash_cti_malware,
             |p| &mut p.rip_cti_malware,
             |p| &mut p.hash_mb_file_type,
+            |p| &mut p.hash_mb_signature,
         ];
         for field in set {
             let mut malware = clean.clone();
