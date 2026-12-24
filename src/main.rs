@@ -2,6 +2,7 @@ mod args;
 mod config;
 mod cti_enrichment;
 mod display;
+mod event_log;
 mod huntevil;
 mod process;
 mod signature;
@@ -23,6 +24,7 @@ use display::{
     display_summary, display_threats, display_top_risks, local_port_label, write_json_output,
     write_tsv_output, DeltaSummary, PhaseStatus, RunContext,
 };
+use event_log::{new_events, EventLog};
 use huntevil::{is_known, run_huntevil_checks};
 use process::get_process_list;
 use types::ProcessData;
@@ -429,6 +431,8 @@ async fn main() -> Result<ExitCode> {
         prepare_output_dir(&args.output_dir)?;
     }
 
+    let event_log = args.event_log.then(EventLog::open).transpose()?;
+
     // Display banner
     display_banner();
 
@@ -440,6 +444,7 @@ async fn main() -> Result<ExitCode> {
     };
 
     let mut found = false; // by any of the scans
+    let mut reported = HashSet::new(); // findings that are in the event log already
     let mut run_number = 1u64;
     let mut previous_snapshot: Snapshot = HashMap::new();
     loop {
@@ -505,6 +510,21 @@ async fn main() -> Result<ExitCode> {
                     None
                 },
             )?;
+        }
+
+        if let Some(log) = &event_log {
+            let events = new_events(&final_list, &mut reported);
+            for event in &events {
+                log.warn(event)?;
+            }
+            println!(
+                "{}",
+                format!(
+                    "[+] Events written to the Windows Event Log: {}",
+                    events.len()
+                )
+                .green()
+            );
         }
 
         if args.interval == 0 {
