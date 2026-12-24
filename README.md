@@ -70,6 +70,20 @@ Anomalies are flagged when processes deviate from these baselines (wrong path, w
 
 Names that are easily mistaken for a Windows program are flagged too, such as `scvhost.exe`, `svch0st.exe` or `lsasss.exe`. They differ from one of 22 well-known names by one character or by two swapped ones.
 
+Windows programs that are often misused to run or download code are flagged if their command line looks like it:
+
+| Program | Flagged |
+|---------|---------|
+| powershell.exe, pwsh.exe | An encoded command (`-EncodedCommand` and its short forms), or downloading and running code (`iex` with `iwr`, `DownloadString` and similar) |
+| mshta.exe | A web address, or a script on the command line |
+| regsvr32.exe | `/i:` with a web address or network folder |
+| rundll32.exe | A script on the command line |
+| certutil.exe | `-urlcache` or `-verifyctl` with a web address |
+| bitsadmin.exe | `/transfer` or `/addfile` with a web address |
+| wmic.exe | `/format:` with a web address or network folder |
+
+Management software and installers also use some of these, so check which program started the process (`ppid_name`). A scan only sees programs that are running at that moment.
+
 ### CTI Enrichment
 
 The CTI enrichment function checks processes communicating with public remote IPs:
@@ -123,7 +137,7 @@ Each process record now includes a normalized `risk_score` (`0-100`) based on:
 
 - [x] Add scheduled continuous scan mode (`--interval`, `--duration`)
 - [x] Add normalized per-process risk scoring (`risk_score`)
-- [ ] Expand detective logic for process patterns (including common LOLBins)
+- [x] Expand detective logic for process patterns (including common LOLBins)
 - [ ] Publish to Windows Event Log as a dedicated application
 - [ ] Add detective logic for Linux and macOS abnormal process patterns
 - [ ] Add VirusTotal API integration for hash lookups
