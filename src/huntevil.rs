@@ -65,6 +65,13 @@ mod flags {
     pub const TASKHOSTW_WRONG_PATH: &str = "TaskHostW should run from System32";
     pub const TASKHOSTW_WRONG_PARENT: &str = "TaskHostW parent should be svchost.exe";
 
+    // Unusual folders
+    pub const IN_TEMP: &str = "Runs from a temporary folder";
+    pub const IN_DOWNLOADS: &str = "Runs from a download folder";
+    pub const IN_PUBLIC: &str = "Runs from the Public folder, which all users can change";
+    pub const IN_RECYCLE_BIN: &str = "Runs from the recycle bin";
+    pub const IN_PERFLOGS: &str = "Runs from the PerfLogs folder";
+
     // Suspicious commands
     pub const POWERSHELL_ENCODED: &str = "PowerShell runs an encoded command";
     pub const POWERSHELL_DOWNLOAD: &str = "PowerShell downloads and runs code";
@@ -195,7 +202,34 @@ fn check_process(pdata: &ProcessData) -> Vec<String> {
     if let Some(flag) = check_command(&ctx.pname_lower, &pdata.cmdline.to_lowercase()) {
         push_flag(&mut flags, flag);
     }
+    // Patrolman itself is often started from the download folder
+    if pdata.pid != std::process::id() {
+        if let Some(flag) = check_folder(&ctx.path_lower) {
+            push_flag(&mut flags, flag);
+        }
+    }
     flags
+}
+
+/// Check for folders that hardly any installed program runs from, but malware often does,
+/// because every user can write to them. The path is in lower case.
+fn check_folder(path: &str) -> Option<&'static str> {
+    let in_windows_temp = path
+        .strip_prefix(WINDOWS_FOLDER.as_str())
+        .is_some_and(|below| below.starts_with("\\temp\\"));
+    if in_windows_temp || path.contains("\\appdata\\local\\temp\\") {
+        return Some(flags::IN_TEMP);
+    }
+    let (_, below_drive) = path.split_once(":\\")?;
+    let folders: Vec<&str> = below_drive.split('\\').collect();
+    match folders[..folders.len() - 1] {
+        ["temp" | "tmp", ..] => Some(flags::IN_TEMP),
+        ["users", _, "downloads", ..] => Some(flags::IN_DOWNLOADS),
+        ["users", "public", ..] => Some(flags::IN_PUBLIC),
+        ["$recycle.bin", ..] => Some(flags::IN_RECYCLE_BIN),
+        ["perflogs", ..] => Some(flags::IN_PERFLOGS),
+        _ => None,
+    }
 }
 
 /// Check for Windows programs that are often misused to download or run code. Name and command
@@ -709,7 +743,7 @@ mod tests {
                 "explorer.exe" => 1, // a normal user and any parent are fine
                 "System" | "RuntimeBroker.exe" | "taskhostw.exe" => 2,
                 _ => 3,
-            };
+            } + 1; // the temporary folder
             assert_eq!(check_process(&wrong).len(), expected, "{name}");
         }
     }
@@ -812,6 +846,56 @@ mod tests {
             cmdline: cmdline.to_string(),
             ..process(pname)
         })
+    }
+
+    #[test]
+    fn unusual_folders_are_flagged() {
+        let windows = WINDOWS_FOLDER.to_uppercase();
+        for (path, flag) in [
+            (format!("{windows}\\Temp\\a.exe"), flags::IN_TEMP),
+            (
+                r"C:\Users\a\AppData\Local\Temp\is-1\a.tmp".to_string(),
+                flags::IN_TEMP,
+            ),
+            (
+                r"\\?\C:\USERS\ABCDEF~1\AppData\Local\Temp\a.exe".to_string(),
+                flags::IN_TEMP,
+            ),
+            (r"D:\tmp\a.exe".to_string(), flags::IN_TEMP),
+            (
+                r"C:\Users\a b\Downloads\tools\a.exe".to_string(),
+                flags::IN_DOWNLOADS,
+            ),
+            (r"C:\Users\Public\a.exe".to_string(), flags::IN_PUBLIC),
+            (
+                r"C:\$Recycle.Bin\S-1-5-21\$R1.exe".to_string(),
+                flags::IN_RECYCLE_BIN,
+            ),
+            (r"C:\PerfLogs\a.exe".to_string(), flags::IN_PERFLOGS),
+        ] {
+            let mut pdata = ProcessData {
+                ppath: path.clone(),
+                ..process("a.exe")
+            };
+            assert_eq!(check_process(&pdata), [flag], "{path}");
+            pdata.pid = std::process::id();
+            assert_eq!(check_process(&pdata), Vec::<String>::new(), "{path}");
+        }
+        for path in [
+            r"C:\Program Files\Temp\a.exe",
+            r"C:\Program Files\Downloads\a.exe",
+            r"C:\Users\a\AppData\Local\Programs\a.exe",
+            r"C:\Users\a\AppData\Local\Temporary\a.exe",
+            r"C:\Users\downloads\a.exe",
+            r"C:\Users\Public.exe",
+            r"C:\temp.exe",
+            r"C:\a.exe",
+            "a.exe",
+            "-",
+            "",
+        ] {
+            assert_eq!(check_folder(&path.to_lowercase()), None, "{path}");
+        }
     }
 
     #[test]

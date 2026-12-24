@@ -1011,6 +1011,7 @@ mod tests {
                 vec![
                     "System process should not have a path",
                     "System process should not have a parent (PPID should be 0)",
+                    "Runs from a temporary folder",
                 ],
             ),
             (
@@ -1019,6 +1020,7 @@ mod tests {
                     "SvcHost should run from System32",
                     "SvcHost parent should be Services",
                     "SvcHost should have -k parameter in command line",
+                    "Runs from a temporary folder",
                 ],
             ),
             (
