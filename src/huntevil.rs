@@ -1,4 +1,4 @@
-use crate::signature::CHANGED;
+use crate::signature::{CHANGED, NONE, NOT_TRUSTED};
 use crate::types::{ProcessData, BLANK};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -68,6 +68,7 @@ mod flags {
 
     // Signature
     pub const FILE_CHANGED: &str = "The program file was changed after it was signed";
+    pub const NOT_SIGNED: &str = "Windows program without a valid signature";
 
     // Unusual folders
     pub const IN_TEMP: &str = "Runs from a temporary folder";
@@ -206,8 +207,14 @@ fn check_process(pdata: &ProcessData) -> Vec<String> {
     if let Some(flag) = check_command(&ctx.pname_lower, &pdata.cmdline.to_lowercase()) {
         push_flag(&mut flags, flag);
     }
-    if pdata.signature == CHANGED {
-        push_flag(&mut flags, flags::FILE_CHANGED);
+    match pdata.signature.as_str() {
+        CHANGED => push_flag(&mut flags, flags::FILE_CHANGED),
+        // These programs are always signed. If the signature is in a catalog, a changed file
+        // looks like one that was never signed.
+        NONE | NOT_TRUSTED if IMITATED.contains(&ctx.pname_lower.as_ref()) => {
+            push_flag(&mut flags, flags::NOT_SIGNED)
+        }
+        _ => {}
     }
     // Patrolman itself is often started from the download folder
     if pdata.pid != std::process::id() {
@@ -856,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn only_changed_files_are_flagged_for_their_signature() {
+    fn unexpected_signatures_are_flagged() {
         for signature in ["valid", "none", "changed", "not trusted", BLANK] {
             let pdata = ProcessData {
                 signature: signature.to_string(),
@@ -867,6 +874,17 @@ mod tests {
                 _ => &[],
             };
             assert_eq!(check_process(&pdata), expected, "{signature}");
+
+            let windows_program = ProcessData {
+                pname: "Spoolsv.exe".to_string(),
+                ..pdata
+            };
+            let expected: &[&str] = match signature {
+                "changed" => &[flags::FILE_CHANGED],
+                "none" | "not trusted" => &[flags::NOT_SIGNED],
+                _ => &[],
+            };
+            assert_eq!(check_process(&windows_program), expected, "{signature}");
         }
     }
 

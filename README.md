@@ -98,7 +98,9 @@ The `signature` field of the JSON and TSV output shows whether the program file 
 | `not trusted` | Signed, but not trusted by this computer, for example with a self-made certificate |
 | `-` | The file could not be read |
 
-Many harmless programs are not signed, and some malware is, so this is only one clue. The check does not use the network, so revoked certificates are not noticed.
+The signature of many Windows files is in a catalog that lists their hashes. If such a file is changed, its hash is no longer in the catalog, so it is shown as `none`, not as `changed`. Because of this, the 22 well-known Windows programs from above are also flagged if they have no valid signature.
+
+Many other harmless programs are not signed, and some malware is, so this is only one clue. The check does not use the network, so revoked certificates are not noticed.
 
 ### CTI Enrichment
 
