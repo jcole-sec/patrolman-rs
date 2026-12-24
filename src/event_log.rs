@@ -240,18 +240,28 @@ mod tests {
         let text = format!("Test event of process {}", std::process::id());
         let log = EventLog::open().unwrap();
         log.warn(&text).unwrap();
+        // The setup from the README, so that Windows can show the text of the event
+        let setup = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg("New-EventLog -LogName Application -Source Patrolman -ErrorAction Stop")
+            .status()
+            .unwrap();
+        assert!(setup.success());
         let query = "*[System[Provider[@Name='Patrolman'] and (EventID=1) and (Level=3)]]";
+        let mut shown = String::new();
         for _ in 0..20 {
             let output = std::process::Command::new("wevtutil")
-                .args(["qe", "Application", "/c:5", "/rd:true", "/f:xml"])
+                .args(["qe", "Application", "/c:5", "/rd:true", "/f:RenderedXml"])
                 .arg(format!("/q:{query}"))
                 .output()
                 .unwrap();
-            if String::from_utf8_lossy(&output.stdout).contains(&text) {
+            // The message is empty or missing if the description of the event was not found
+            shown = String::from_utf8_lossy(&output.stdout).to_string();
+            if shown.contains(&format!("<Message>{text}")) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        panic!("The event did not arrive");
+        panic!("The event did not arrive as expected: {shown}");
     }
 }
