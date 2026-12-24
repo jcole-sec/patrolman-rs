@@ -39,7 +39,7 @@ These data attributes include:
 - Process sockets (local and remote IP/ports, protocol, and the TCP state such as `LISTENING` or `ESTABLISHED`), for IPv4 and IPv6
 - Process network communication type (such as PUBLIC, PRIVATE or LOOPBACK, and UNSPECIFIED for listening ports)
 - Process path and execution parameters (command line)
-- Process SHA-256 hash
+- Process SHA-256 hash and digital signature
 - Process user account
 - Parent process name and ID
 
@@ -85,6 +85,22 @@ Windows programs that are often misused to run or download code are flagged if t
 | wmic.exe | `/format:` with a web address or network folder |
 
 Management software and installers also use some of these, so check which program started the process (`ppid_name`). A scan only sees programs that are running at that moment.
+
+### Digital Signatures
+
+The `signature` field of the JSON and TSV output shows whether the program file has a digital signature:
+
+| Value | Meaning |
+|-------|---------|
+| `valid` | Signed by someone that this computer trusts, in the file or in a catalog of Windows |
+| `none` | Not signed |
+| `changed` | The file is not the one that was signed. This is also flagged as an anomaly |
+| `not trusted` | Signed, but not trusted by this computer, for example with a self-made certificate |
+| `-` | The file could not be read |
+
+The signature of many Windows files is in a catalog that lists their hashes. If such a file is changed, its hash is no longer in the catalog, so it is shown as `none`, not as `changed`. Because of this, the 22 well-known Windows programs from above are also flagged if they have no valid signature.
+
+Many other harmless programs are not signed, and some malware is, so this is only one clue. The check does not use the network, so revoked certificates are not noticed.
 
 ### CTI Enrichment
 
@@ -216,6 +232,7 @@ patrolman/
 |   |-- config.rs         # Configuration file handling
 |   |-- types.rs          # ProcessData struct & constants
 |   |-- process.rs        # Process enumeration & hashing
+|   |-- signature.rs      # Digital signatures of program files
 |   |-- huntevil.rs       # SANS Hunt Evil anomaly detection
 |   |-- cti_enrichment.rs # ThreatFox, MalwareBazaar, RIPE APIs
 |   |-- event_log.rs      # Findings in the Windows Event Log

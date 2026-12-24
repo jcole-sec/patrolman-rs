@@ -5,6 +5,7 @@ mod display;
 mod event_log;
 mod huntevil;
 mod process;
+mod signature;
 mod types;
 
 use anyhow::{bail, Context, Result};
@@ -115,6 +116,7 @@ struct RecordState {
     failed_lookups: Vec<String>,
     path: String,
     user: String,
+    signature: String,
 }
 
 /// Describe a record in one line, such as `app.exe (PID 42) to 192.0.2.1:443`
@@ -140,6 +142,7 @@ impl RecordState {
             failed_lookups: p.failed_lookups.clone(),
             path: p.ppath.clone(),
             user: p.puser.clone(),
+            signature: p.signature.clone(),
         }
     }
 
@@ -148,6 +151,7 @@ impl RecordState {
         let fields = [
             ("user", self.user != previous.user),
             ("path", self.path != previous.path),
+            ("signature", self.signature != previous.signature),
             ("risk", self.risk_score != previous.risk_score),
             ("flags", self.hunt_flags != previous.hunt_flags),
             (
@@ -738,6 +742,20 @@ mod tests {
 
         assert_eq!(delta.changed_count, 1);
         assert_eq!(changed.values().collect::<Vec<_>>(), vec!["user changed"]);
+    }
+
+    #[test]
+    fn detects_a_changed_signature() {
+        let mut before = record(1, "192.0.2.1", 0);
+        before.signature = "valid".to_string();
+        let mut after = before.clone();
+        after.signature = "none".to_string();
+        let (_, snapshot, _) = compute_delta(&HashMap::new(), &[before]);
+        let (_, _, changed) = compute_delta(&snapshot, &[after]);
+        assert_eq!(
+            changed.values().collect::<Vec<_>>(),
+            vec!["signature changed"]
+        );
     }
 
     #[test]

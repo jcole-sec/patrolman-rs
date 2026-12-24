@@ -1,3 +1,4 @@
+use crate::signature::{CHANGED, NONE, NOT_TRUSTED};
 use crate::types::{ProcessData, BLANK};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -64,6 +65,10 @@ mod flags {
     // TaskHostW flags
     pub const TASKHOSTW_WRONG_PATH: &str = "TaskHostW should run from System32";
     pub const TASKHOSTW_WRONG_PARENT: &str = "TaskHostW parent should be svchost.exe";
+
+    // Signature
+    pub const FILE_CHANGED: &str = "The program file was changed after it was signed";
+    pub const NOT_SIGNED: &str = "Windows program without a valid signature";
 
     // Unusual folders
     pub const IN_TEMP: &str = "Runs from a temporary folder";
@@ -201,6 +206,15 @@ fn check_process(pdata: &ProcessData) -> Vec<String> {
     };
     if let Some(flag) = check_command(&ctx.pname_lower, &pdata.cmdline.to_lowercase()) {
         push_flag(&mut flags, flag);
+    }
+    match pdata.signature.as_str() {
+        CHANGED => push_flag(&mut flags, flags::FILE_CHANGED),
+        // These programs are always signed. If the signature is in a catalog, a changed file
+        // looks like one that was never signed.
+        NONE | NOT_TRUSTED if IMITATED.contains(&ctx.pname_lower.as_ref()) => {
+            push_flag(&mut flags, flags::NOT_SIGNED)
+        }
+        _ => {}
     }
     // Patrolman itself is often started from the download folder
     if pdata.pid != std::process::id() {
@@ -846,6 +860,32 @@ mod tests {
             cmdline: cmdline.to_string(),
             ..process(pname)
         })
+    }
+
+    #[test]
+    fn unexpected_signatures_are_flagged() {
+        for signature in ["valid", "none", "changed", "not trusted", BLANK] {
+            let pdata = ProcessData {
+                signature: signature.to_string(),
+                ..process("a.exe")
+            };
+            let expected: &[&str] = match signature {
+                "changed" => &[flags::FILE_CHANGED],
+                _ => &[],
+            };
+            assert_eq!(check_process(&pdata), expected, "{signature}");
+
+            let windows_program = ProcessData {
+                pname: "Spoolsv.exe".to_string(),
+                ..pdata
+            };
+            let expected: &[&str] = match signature {
+                "changed" => &[flags::FILE_CHANGED],
+                "none" | "not trusted" => &[flags::NOT_SIGNED],
+                _ => &[],
+            };
+            assert_eq!(check_process(&windows_program), expected, "{signature}");
+        }
     }
 
     #[test]
