@@ -9,7 +9,7 @@ license = "MIT"
 
 [dependencies]
 # Process enumeration and system info
-sysinfo = "0.38.4"
+sysinfo = "0.40.5"
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_EventLog",
